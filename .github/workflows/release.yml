@@ -1,0 +1,73 @@
+# Veröffentlicht die Version aus der Datei VERSION.
+# Start von Hand: Actions, Veröffentlichen, Run workflow. Danach die Freigabe bestätigen.
+name: Veröffentlichen
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: release
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - run: test -s keys/github.pub || { echo "::error::keys/github.pub fehlt"; exit 1; }
+      - run: go vet ./...
+      - run: go test ./...
+      - run: sh deploy/package.sh
+      - id: v
+        run: |
+          v=$(cat VERSION)
+          echo "$v" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          mv ../tidegate.tar.gz .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release
+          path: |
+            tidegate.tar.gz
+            keys/github.pub
+            CHANGELOG.md
+          if-no-files-found: error
+          retention-days: 5
+  # Nur dieser Schritt sieht den Schlüssel, und erst nach der Freigabe.
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: release }
+      - name: Unterschreiben
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+        run: |
+          [ -n "$UPDATE_KEY" ] || { echo "::error::Das Secret UPDATE_KEY fehlt in der Umgebung release"; exit 1; }
+          umask 077
+          k="$RUNNER_TEMP/key"
+          trap 'rm -f "$k"' EXIT
+          printf '%s\n' "$UPDATE_KEY" | tr -d '\r' > "$k"
+          ssh-keygen -Y sign -f "$k" -n tidegate-update tidegate.tar.gz
+      - name: Gegenprüfen mit dem öffentlichen Schlüssel aus dem Projekt
+        run: |
+          printf 'tidegate-release namespaces="tidegate-update" %s\n' "$(tr -d '\r' < keys/github.pub)" > "$RUNNER_TEMP/signers"
+          ssh-keygen -Y verify -f "$RUNNER_TEMP/signers" -I tidegate-release -n tidegate-update -s tidegate.tar.gz.sig < tidegate.tar.gz
+          sha256sum tidegate.tar.gz | tee SHA256SUMS
+      - name: Veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          awk -v v="$VERSION" '/^## /{p=($2==v);next} p' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "::error::In CHANGELOG.md fehlt ein Abschnitt zu $VERSION"; exit 1; }
+          gh release create "v$VERSION" tidegate.tar.gz tidegate.tar.gz.sig SHA256SUMS --target "$GITHUB_SHA" --title "Tidegate $VERSION (Beta)" --notes-file notes.md --latest
