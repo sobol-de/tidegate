@@ -6,7 +6,7 @@
 
 A small zone-based firewall for virtual machines. Tidegate turns zones, rules and port forwards into nftables and comes with a web interface. One Go program, no Go dependencies.
 
-**Status: beta, for testing only.** The code has not had a security audit. Do not use it as your only protection facing the internet. VLANs, IPv6 and IPsec traffic have not been tested enough with real traffic yet.
+**Status: beta, for testing only.** The code has not had a security audit. Do not use it as your only protection facing the internet. It has passed automated tests with real traffic, but no long-term use yet.
 
 The web interface and most code comments are in German.
 

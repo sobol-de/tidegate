@@ -58,6 +58,10 @@ try:
         ns(n, f"ip route add default via {gw.split('/')[0]}")
     for n, port in (("wan", 80), ("wan", 81), ("lan", 8080), ("lan", 9999), ("fw", 7000)):
         procs.append(subprocess.Popen(["ip", "netns", "exec", PFX + n, "python3", "-c", SRV, str(port)]))
+    for n, port in (("wan", 80), ("wan", 81), ("lan", 8080), ("lan", 9999), ("fw", 7000)):
+        for _ in range(50): # warten, bis die Testserver bereit sind
+            if get(n, "127.0.0.1", port): break
+            time.sleep(.2)
     d = tempfile.mkdtemp()
     sh(f"{BIN} -dir {d} init wan0 lan0")
     subprocess.run([BIN, "-dir", d, "passwd"], input="nur-fuer-den-test\n", text=True, check=True, stderr=subprocess.DEVNULL)
@@ -71,7 +75,11 @@ try:
         procs.append(p)
         # Webprozess als fremder Benutzer ohne Rechte, wie im systemd-Dienst
         w = subprocess.Popen(["ip", "netns", "exec", PFX + "fw", "setpriv", "--reuid", WEB, "--regid", WEB, "--clear-groups", "--bounding-set=-all", "--no-new-privs", BIN, "-dir", "/nirgends", "-sock", d + "/run/core.sock", "-webdir", d + "/web", "web"], stderr=log)
-        procs.append(w); time.sleep(1.6); return p
+        procs.append(w)
+        for _ in range(50): # bis beide Prozesse antworten oder der Kern sich beendet
+            time.sleep(.2)
+            if p.poll() is not None or api("api/ping")[0] == 200: break
+        return p
     fw = serve()
 
     ok("LAN erreicht WAN, Quelle ist per NAT ersetzt", get("lan", "203.0.113.2", 80) == "203.0.113.1")
@@ -308,7 +316,8 @@ try:
     else:
         ok("WireGuard-Standort eingerichtet", r is True)
         ns("wan", "ip link del wgc0", False)
-        subprocess.run(["ip", "netns", "exec", PFX + "wan", "wireguard-go", "wgs0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(.5)
+        if ns("wan", "ip link add wgs0 type wireguard", False).returncode:
+            subprocess.run(["ip", "netns", "exec", PFX + "wan", "wireguard-go", "wgs0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(.5)
         conf = f"[Interface]\nPrivateKey = {k['private']}\nListenPort = 51821\n[Peer]\nPublicKey = {api('api/state')[2]['vpn']['publicKey']}\nEndpoint = 203.0.113.1:51821\nAllowedIPs = 10.0.0.0/24\nPersistentKeepalive = 1\n"
         subprocess.run(["ip", "netns", "exec", PFX + "wan", "wg", "setconf", "wgs0", "/dev/stdin"], input=conf, text=True, check=True)
         for x in ("ip addr add 10.50.0.1/24 dev lo", "ip link set wgs0 up", "ip route replace 10.0.0.0/24 dev wgs0 src 10.50.0.1"): ns("wan", x)
@@ -389,7 +398,11 @@ secrets { ike { id-1 = tidegate
     open(d + "/own.conf", "w").write(sh(f"{BIN} -dir {d}/i ipsec").stdout)
     charon("fw", "/var/run/charon.vici")
     if kern:
-        sx = json.loads(json.dumps(sv)); sx["sites"] = [ipsec]; ok("IPsec-Standort eingerichtet", put(sx) is True)
+        sx = json.loads(json.dumps(sv)); sx["sites"] = [ipsec]
+        sx["zones"].append(dict(name="zentrale", interfaces=["ipsec0"], management=False, masquerade=False))
+        sx["rules"].append(rule("z1", "lan", "zentrale"))
+        ns("wan", "ip addr add 10.60.0.1/24 dev lo")
+        ok("IPsec-Standort eingerichtet", put(sx) is True)
     else:
         print("ÜBERSPRUNGEN  IPsec-Datenverkehr: Kernel dieses Rechners kann kein IPsec")
         # Eingang für die Aushandlung öffnen, sonst nur Regeln von Tidegate
@@ -398,7 +411,12 @@ secrets { ike { id-1 = tidegate
         ok("strongSwan nimmt die erzeugte Konfiguration an", r.returncode == 0)
     time.sleep(3)
     ok("IPsec-Anmeldung klappt (IKE_SA steht)", "IKE_SA site-zentrale" in open(d + "/fw.charon").read() and "established" in open(d + "/fw.charon").read())
-    if kern: put(sv)
+    if kern:
+        ok("LAN erreicht den IPsec-Standort durch den Tunnel, ohne NAT", get("lan", "10.60.0.1", 80) == "10.0.0.2")
+        ok("ohne Regel kommt der IPsec-Standort nicht ins LAN", ns("wan", """python3 -c "import socket;s=socket.create_connection(('10.0.0.2',8080),2,('10.60.0.1',0));print(s.recv(99))" """, False).returncode != 0)
+        sx["rules"].append(rule("z2", "zentrale", "lan")); put(sx)
+        ok("mit Regel erreicht der IPsec-Standort das LAN", "10.60.0.1" in ns("wan", """python3 -c "import socket;s=socket.create_connection(('10.0.0.2',8080),3,('10.60.0.1',0));print(s.recv(99))" """, False).stdout)
+        put(sv)
     x = json.loads(json.dumps(sv)); x["sites"] = [dict(ipsec, enabled=False)]
     put(x); s = json.dumps(api("api/state")[2])
     ok("IPsec-Schlüssel verlässt die Firewall nicht", "test 1234" not in s and "test 1234" in open(d + "/config.json").read())

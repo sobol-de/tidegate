@@ -6,7 +6,7 @@
 
 Kleine zonenbasierte Firewall für virtuelle Maschinen. Tidegate übersetzt Zonen, Regeln und Portfreigaben in nftables und bringt eine Weboberfläche mit. Ein einziges Go-Programm, keine Go-Abhängigkeiten.
 
-**Status: Beta, nur zum Testen.** Der Code hat kein Sicherheitsaudit. Nicht als einzigen Schutz direkt am Internet einsetzen. VLAN, IPv6 und Datenverkehr über IPsec sind noch nicht ausreichend mit echtem Verkehr getestet.
+**Status: Beta, nur zum Testen.** Der Code hat kein Sicherheitsaudit. Nicht als einzigen Schutz direkt am Internet einsetzen. Automatische Tests mit echtem Verkehr besteht er, Erfahrung im Dauerbetrieb fehlt noch.
 
 ## Funktionen
 
@@ -72,7 +72,7 @@ An der VM-Konsole `/etc/tidegate/config.json` korrigieren, `tidegate check` ausf
 - Blocklisten wirken nur, wenn Geräte Tidegate als DNS-Server nutzen. Browser mit eigenem DNS (DoH) umgehen sie.
 - Neue Sperrregeln trennen bestehende Verbindungen nicht (Live, Verbindungen trennen).
 - Kein IDS.
-- IPsec: nur IKEv2 mit gemeinsamem Schlüssel. Aushandlung getestet, Datenverkehr und Gegenstellen anderer Hersteller noch nicht.
+- IPsec: nur IKEv2 mit gemeinsamem Schlüssel. Getestet mit strongSwan als Gegenstelle, mit anderen Herstellern noch nicht.
 - SD-WAN lenkt nach Adressen und Ports, erkennt aber keine Anwendungen. Bei einem Ausfall bauen sich Verbindungen neu auf. Adressen außer für VLANs verwaltet das Betriebssystem.
 - Verlaufsdaten liegen nur im Arbeitsspeicher und beginnen nach einem Neustart neu.
 - Ein Administrator, keine Rollen.
