@@ -1,0 +1,7 @@
+[Unit]
+Description=Tidegate: Update einspielen
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/tidegate/update.sh
+TimeoutStartSec=15min

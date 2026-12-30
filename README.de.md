@@ -1,0 +1,105 @@
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/tidegate-logo-dunkel.svg"><img src="docs/tidegate-logo-hell.svg" alt="Tidegate" width="300"></picture>
+
+# Tidegate
+
+[English](README.md)
+
+Kleine zonenbasierte Firewall für virtuelle Maschinen. Tidegate übersetzt Zonen, Regeln und Portfreigaben in nftables und bringt eine Weboberfläche mit. Ein einziges Go-Programm, keine Go-Abhängigkeiten.
+
+**Status: Beta, nur zum Testen.** Der Code hat kein Sicherheitsaudit. Nicht als einzigen Schutz direkt am Internet einsetzen. VLAN, IPv6 und Datenverkehr über IPsec sind noch nicht ausreichend mit echtem Verkehr getestet.
+
+## Funktionen
+
+- Zonen, VLANs, Aliase, Regeln (erste passende gilt, Rest wird verworfen)
+- NAT nach außen und Portfreigaben, auch aus dem LAN über die öffentliche Adresse
+- Übersicht mit Durchsatz (1 und 24 Stunden), Netzplan, Dienste- und Systemstatus
+- Live-Ansicht gesperrter Verbindungen, daraus direkt Regeln erstellen
+- Zwei-Faktor-Anmeldung, verschlüsseltes Backup, die letzten 30 Versionen
+- DNS-Blocklisten mit Ausnahmen, täglich aktualisiert
+- Neue Regeln müssen innerhalb von 60 Sekunden bestätigt werden, sonst kommen die alten zurück
+- DHCP und DNS für innere Netze (dnsmasq), feste Zuordnungen, Geräteliste
+- VPN für Geräte: WireGuard (QR-Code) und OpenVPN (Datei mit eigenem Zertifikat)
+- VPN für Standorte: WireGuard und IPsec (IKEv2, strongSwan)
+- SD-WAN: mehrere Internetanschlüsse mit Überwachung, Umschalten, Lastverteilung und Verkehrslenkung
+- Trefferzähler, Änderungsprotokoll, optionale Protokollierung pro Regel (`journalctl -k -g tidegate`)
+- Bei kaputter Konfiguration wird alles gesperrt
+
+## Installation
+
+Frische Debian-VM mit zwei Netzwerkkarten, amd64. Die Adressen beider Karten vorher in Debian einrichten, die LAN-Karte fest.
+
+    ip -br link                          # Namen der Karten
+    sudo ./deploy/install.sh ens18 ens19 # WAN LAN
+
+Nach der Installation sind Weboberfläche (Port 8443) und SSH nur aus dem LAN erreichbar. Halte die VM-Konsole offen. Das Zertifikat ist selbst signiert, der Browser warnt deshalb.
+
+## Eigene Installations-ISO
+
+    apt-get install -y xorriso
+    ./deploy/build-iso.sh debian-13.x.x-amd64-netinst.iso tidegate.iso   # oder /dev/sr0
+
+Die ISO installiert Debian und Tidegate fast ohne Fragen. Sie braucht während der Installation Internet über die erste Netzwerkkarte mit Verbindung. Beim ersten Start fragt ein Assistent auf der Konsole nach WAN, LAN und Passwort. Bis dahin ist jeder Zugriff aus dem Netz gesperrt.
+
+## Docker
+
+Tidegate läuft auch als Container mit eigenen Netzwerkkarten, siehe [DOCKER.md](DOCKER.md).
+
+## Aktualisieren
+
+In der Oberfläche unter System, Update: **Nach Updates suchen**, dann **Installieren**. Gesucht wird nur auf Knopfdruck, dabei sieht GitHub die öffentliche Adresse der Firewall. Antwortet die neue Version nicht, kommt die alte samt Konfiguration von selbst zurück. Ältere Versionen werden abgelehnt.
+
+Jedes Archiv ist unterschrieben, Tidegate prüft das vor dem Einspielen zweimal. Die Schlüssel des Projekts sind ab Werk hinterlegt, sie liegen im Ordner `keys`. Verwalten kannst du sie als root an der Konsole:
+
+    tidegate trust                       # anzeigen
+    tidegate trust add "ssh-ed25519 ..." # hinzufügen
+    tidegate trust remove SHA256:...     # entfernen, geht auch mit dem Namen
+
+Einen entfernten Projektschlüssel trägt kein Update wieder ein. Ein Update läuft mit Root-Rechten, vertraue also nur Schlüsseln von Leuten, denen du voll vertraust.
+
+Ohne Internet: `tidegate.tar.gz` und `tidegate.tar.gz.sig` von der Seite der Version laden und unter **Aus Datei** hochladen.
+
+### Von Hand
+
+Neues Archiv entpacken und `sudo ./deploy/install.sh` ausführen. Konfiguration und Passwort bleiben erhalten, die Regeln gelten währenddessen weiter.
+
+## Ausgesperrt?
+
+An der VM-Konsole `/etc/tidegate/config.json` korrigieren, `tidegate check` ausführen, dann `systemctl restart tidegate`. Protokoll: `journalctl -u tidegate -u tidegate-web`. Neues Passwort: `tidegate passwd`. Handy mit dem zweiten Faktor verloren: `tidegate 2fa-off`.
+
+## Bekannte Grenzen
+
+- IPv6 ist experimentell und ab Werk aus. Es gibt keine Präfix-Delegation (DHCPv6-PD), kein IPv6 im VPN und in SD-WAN.
+- Blocklisten wirken nur, wenn Geräte Tidegate als DNS-Server nutzen. Browser mit eigenem DNS (DoH) umgehen sie.
+- Neue Sperrregeln trennen bestehende Verbindungen nicht (Live, Verbindungen trennen).
+- Kein IDS.
+- IPsec: nur IKEv2 mit gemeinsamem Schlüssel. Aushandlung getestet, Datenverkehr und Gegenstellen anderer Hersteller noch nicht.
+- SD-WAN lenkt nach Adressen und Ports, erkennt aber keine Anwendungen. Bei einem Ausfall bauen sich Verbindungen neu auf. Adressen außer für VLANs verwaltet das Betriebssystem.
+- Verlaufsdaten liegen nur im Arbeitsspeicher und beginnen nach einem Neustart neu.
+- Ein Administrator, keine Rollen.
+- Backups enthalten das Passwort der Oberfläche nicht.
+- Tidegate direkt im System und Docker auf derselben VM vertragen sich nicht. Für Docker-Hosts gibt es den Container.
+
+## Sicherheitsaufbau
+
+- **Kern** (`tidegate serve`, root mit wenigen Rechten): Regeln, Dienste, Schlüssel, Anmeldung und Sitzungen. Nur über einen Unix-Socket erreichbar, den ausschließlich root und `tidegate-web` nutzen dürfen.
+- **Weboberfläche** (`tidegate web`, Benutzer `tidegate-web`, keine Rechte, kein Zugriff auf `/etc/tidegate`): TLS, HTTP, statische Dateien. Leitet nur Anfragen mit Sitzung weiter, der Kern prüft sie noch einmal.
+- **Updates** (`deploy/update.sh`): eigener Dienst, prüft die Unterschrift selbst.
+- **Grenze der Trennung:** Wer den Webprozess übernimmt, sieht eingegebene Passwörter und Sitzungen von Administratoren, die sich danach anmelden. Er bekommt aber keine Root-Rechte und kommt nicht an die Schlüssel.
+
+## Neue Version veröffentlichen
+
+1. `VERSION`, `version` in `metrics.go`, `compose.yaml` und `CHANGELOG.md` anpassen und nach `main` bringen.
+2. Auf GitHub unter Actions, Veröffentlichen, **Run workflow** starten und die Freigabe bestätigen.
+
+GitHub testet, baut, unterschreibt und veröffentlicht. Der Schlüssel liegt als Secret `UPDATE_KEY` in der Umgebung `release`, sein öffentlicher Teil in `keys/github.pub`.
+
+## Entwicklung
+
+    CGO_ENABLED=0 go build -trimpath -o tidegate .   # Go 1.25 oder neuer
+    go test ./...                                    # braucht ssh-keygen
+    ./deploy/package.sh                              # Archiv für eine Veröffentlichung
+    sudo python3 tests/netns.py                      # echter Verkehr in Namespaces
+
+`config.go` prüft Eingaben, `ruleset.go` erzeugt die Regeln, `system.go` verändert den Kernel, `services.go` kümmert sich um DHCP, DNS und VPN, `auth.go`, `backup.go`, `live.go`, `blocklist.go`, `openvpn.go`, `sites.go` und `sdwan.go` um die gleichnamigen Teile, `qr.go` um QR-Codes, `manager.go` steuert Bestätigen und Zurückrollen, `split.go` trennt Kern und Webprozess, `update.go`, `release.go` und `trust.go` kümmern sich um Updates, `web.go` und `ui.html` sind die Oberfläche.
+
+Lizenz: MIT. Die Schrift Archivo (`font.woff2`) steht unter der SIL Open Font License, siehe `FONT-LICENSE.txt`.

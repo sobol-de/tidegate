@@ -1,0 +1,207 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+var (
+	errPending   = errors.New("es wartet schon eine Änderung auf Bestätigung")
+	errNoPending = errors.New("keine Änderung offen, sie wurde vermutlich schon zurückgerollt")
+	errOldConn   = errors.New("Bestätigung braucht eine neue Verbindung, bitte noch einmal versuchen")
+)
+
+// Manager wendet Konfigurationen an. Eine Änderung gilt erst nach Confirm;
+// ohne Bestätigung kommt nach dem Timeout die letzte bestätigte zurück.
+// Auf der Platte liegt immer nur die bestätigte, ein Neustart rollt also auch zurück.
+type Manager struct {
+	mu        sync.Mutex
+	sys       System
+	path      string
+	timeout   time.Duration
+	confirmed *Config
+	pending   *Config
+	applied   time.Time
+	deadline  time.Time
+	timer     *time.Timer
+	gen       int
+	audit     func(user, event string)
+}
+
+func (m *Manager) dir() string { return filepath.Dir(m.path) }
+
+// activate lädt eine Konfiguration.
+// strict gilt beim Anwenden: Dann bricht auch ein Fehler bei VPN oder DHCP/DNS ab.
+// Beim Start und Zurückrollen sind die Regeln wichtiger, solche Fehler landen nur im Protokoll.
+func (m *Manager) activate(c *Config, strict bool) error {
+	s, err := c.Render()
+	if err != nil {
+		return err
+	}
+	if err := m.sys.Check(s); err != nil {
+		return err
+	}
+	// Erst Regeln, dann Schnittstellen: Neue VLANs sind nie ungeschützt.
+	if err := m.sys.Load(s); err != nil {
+		return err
+	}
+	if err := m.sys.SyncVLANs(c.VLANs); err != nil {
+		return err
+	}
+	for _, f := range []func() error{
+		func() error { return m.sys.SyncVPN(c) },
+		func() error { return m.sys.SyncServices(c) },
+	} {
+		if err := f(); err != nil {
+			if strict {
+				return err
+			}
+			m.audit("system", "Fehler: "+err.Error())
+		}
+	}
+	return nil
+}
+
+// Start lädt die gespeicherte Konfiguration. Schlägt das fehl, wird alles gesperrt.
+func (m *Manager) Start() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := undoKeys(m.dir()); err != nil {
+		log.Printf("Schlüssel: %v", err)
+	}
+	c, err := loadConfig(m.path)
+	if err == nil && len(listHistory(m.dir())) == 0 {
+		addHistory(m.dir(), c)
+	}
+	if err == nil {
+		err = m.activate(c, false)
+	}
+	if err == nil {
+		err = m.sys.EnableForwarding() // erst wenn die Regeln stehen
+	}
+	if err != nil {
+		if e := m.sys.Load(lockdown); e != nil {
+			return errors.Join(err, e)
+		}
+		return fmt.Errorf("alles gesperrt: %w", err)
+	}
+	m.confirmed = c
+	return nil
+}
+
+func (m *Manager) Apply(c *Config, user string) error {
+	return m.apply(c, nil, user, "Änderung angewendet, wartet auf Bestätigung")
+}
+
+// Restore spielt ein Backup ein. Auch das muss bestätigt werden.
+func (m *Manager) Restore(c *Config, keys map[string][]byte, user string) error {
+	return m.apply(c, keys, user, "Backup eingespielt, wartet auf Bestätigung")
+}
+
+func (m *Manager) apply(c *Config, keys map[string][]byte, user, event string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pending != nil {
+		return errPending
+	}
+	c.keepSecrets(m.confirmed)
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	if err := c.checkLocal(localAddrs()); err != nil {
+		return err
+	}
+	if keys != nil {
+		if err := stageKeys(m.dir(), keys); err != nil {
+			return errors.Join(err, undoKeys(m.dir()))
+		}
+	}
+	if err := m.activate(c, true); err != nil {
+		if e := undoKeys(m.dir()); e != nil {
+			err = errors.Join(err, e)
+		}
+		if e := m.activate(m.confirmed, false); e != nil {
+			log.Printf("Wiederherstellung fehlgeschlagen: %v", e)
+			err = errors.Join(err, e)
+		}
+		return err
+	}
+	m.pending = c
+	m.applied = time.Now()
+	m.deadline = m.applied.Add(m.timeout)
+	m.gen++
+	gen := m.gen
+	m.timer = time.AfterFunc(m.timeout, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.pending != nil && m.gen == gen {
+			m.revert("system", "Zeit abgelaufen, zurückgerollt")
+		}
+	})
+	m.audit(user, event)
+	return nil
+}
+
+// Confirm verlangt eine Verbindung, die nach dem Anwenden aufgebaut wurde. Bestehende
+// Verbindungen laufen nämlich auch dann weiter, wenn neue ausgesperrt wären.
+func (m *Manager) Confirm(user string, connStart time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pending == nil {
+		return errNoPending
+	}
+	if !connStart.After(m.applied) {
+		return errOldConn
+	}
+	if err := m.pending.save(m.path); err != nil {
+		return err
+	}
+	if err := os.Remove(undoPath(m.dir())); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	m.timer.Stop()
+	if err := addHistory(m.dir(), m.pending); err != nil {
+		log.Printf("Versionen: %v", err)
+	}
+	m.confirmed, m.pending = m.pending, nil
+	m.audit(user, "Änderung bestätigt")
+	return nil
+}
+
+func (m *Manager) Rollback(user string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pending == nil {
+		return errNoPending
+	}
+	m.timer.Stop()
+	return m.revert(user, "Änderung zurückgerollt")
+}
+
+func (m *Manager) revert(user, event string) error {
+	m.pending = nil
+	if err := undoKeys(m.dir()); err != nil {
+		m.audit("system", "Alte Schlüssel nicht wiederhergestellt: "+err.Error())
+	}
+	if err := m.activate(m.confirmed, false); err != nil {
+		m.audit(user, "ZURÜCKROLLEN FEHLGESCHLAGEN: "+err.Error())
+		return err
+	}
+	m.audit(user, event)
+	return nil
+}
+
+// State liefert die aktive Konfiguration und die Restzeit (0 = nichts offen).
+func (m *Manager) State() (*Config, int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pending != nil {
+		return m.pending, max(1, int(time.Until(m.deadline).Seconds()))
+	}
+	return m.confirmed, 0
+}

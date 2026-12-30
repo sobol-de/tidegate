@@ -1,0 +1,15 @@
+[Unit]
+Description=Tidegate: Regeln vor dem Netzwerkstart laden
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/tidegate boot
+
+[Install]
+WantedBy=sysinit.target

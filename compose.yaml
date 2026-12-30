@@ -1,0 +1,59 @@
+# Tidegate als Container. Vorher .env.example nach .env kopieren und anpassen.
+services:
+  tidegate:
+    build: .
+    image: tidegate:1.0.1
+    container_name: tidegate
+    hostname: tidegate
+    init: true
+    restart: unless-stopped
+    environment:
+      WAN_ADDRESS: ${WAN_ADDRESS:?}
+      WAN_GATEWAY: ${WAN_GATEWAY:?}
+      LAN_ADDRESS: ${LAN_ADDRESS:?}
+      LAN_DHCP: ${LAN_DHCP:-nein}
+      ADMIN_IP: ${ADMIN_IP:-}
+      TZ: ${TZ:-Europe/Berlin}
+    dns: ["${WAN_DNS:?}"]
+    # nur die Rechte, die Tidegate wirklich braucht
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW, NET_BIND_SERVICE, SETUID, SETGID, KILL, CHOWN, SETPCAP]
+    security_opt: ["no-new-privileges:true"]
+    devices: [/dev/net/tun]
+    sysctls:
+      net.ipv4.ip_forward: 1
+      net.ipv4.conf.all.rp_filter: 2
+      net.ipv4.conf.default.rp_filter: 2
+      net.ipv4.fib_multipath_hash_policy: 1
+    volumes:
+      - config:/etc/tidegate
+      - web:/var/lib/tidegate-web
+    networks:
+      wan:
+        ipv4_address: ${WAN_ADDRESS:?}
+      lan:
+        ipv4_address: ${LAN_ADDRESS:?}
+
+volumes:
+  config:
+  web:
+
+networks:
+  wan:
+    driver: macvlan
+    driver_opts:
+      parent: ${WAN_PARENT:?}
+    ipam:
+      config:
+        - subnet: ${WAN_SUBNET:?}
+          gateway: ${WAN_GATEWAY:?}
+  lan:
+    driver: macvlan
+    driver_opts:
+      parent: ${LAN_PARENT:?}
+    ipam:
+      config:
+        - subnet: ${LAN_SUBNET:?}
+          # Docker belegt eine Adresse als Gateway. Tidegate selbst ist das Gateway,
+          # deshalb steht hier eine andere, die sonst niemand benutzt.
+          gateway: ${LAN_RESERVED:?}

@@ -1,0 +1,269 @@
+package main
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math/big"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const ovpnIface = "ovpn0"
+
+type OpenVPN struct {
+	Enabled  bool         `json:"enabled"`
+	Address  string       `json:"address"`
+	Proto    string       `json:"proto"` // udp, tcp
+	Port     int          `json:"port"`
+	Endpoint string       `json:"endpoint"`
+	Clients  []OVPNClient `json:"clients"`
+}
+
+type OVPNClient struct {
+	ID      string `json:"id"` // steht als Name im Zertifikat
+	Name    string `json:"name"`
+	Address string `json:"address"`
+	Enabled bool   `json:"enabled"`
+}
+
+func (o OpenVPN) validate() error {
+	if !o.Enabled && o.Address == "" && len(o.Clients) == 0 {
+		return nil
+	}
+	p, err := netip.ParsePrefix(o.Address)
+	if err != nil || !p.Addr().Is4() || p.Bits() > 29 || p.Addr() == p.Masked().Addr() {
+		return errors.New("OpenVPN: Die Adresse muss wie 10.10.40.1/24 aussehen")
+	}
+	if o.Proto != "udp" && o.Proto != "tcp" {
+		return errors.New("OpenVPN: Protokoll muss udp oder tcp sein")
+	}
+	if o.Port < 1 || o.Port > 65535 || o.Proto == "tcp" && (o.Port == 22 || o.Port == webPort) {
+		return errors.New("OpenVPN: Der Port ist ungültig oder wird schon benutzt")
+	}
+	if o.Endpoint != "" && !reEndpoint.MatchString(o.Endpoint) {
+		return errors.New("OpenVPN: Die öffentliche Adresse ist ungültig")
+	}
+	ids, ips := map[string]bool{}, map[netip.Addr]bool{p.Addr(): true}
+	for _, c := range o.Clients {
+		if !reID.MatchString(c.ID) || ids[c.ID] {
+			return fmt.Errorf("OpenVPN-Gerät %q: ID ungültig oder doppelt", c.Name)
+		}
+		ids[c.ID] = true
+		a, err := ipv4(c.Address)
+		if err != nil || !p.Contains(a) || ips[a] {
+			return fmt.Errorf("OpenVPN-Gerät %q: Die Adresse %s liegt nicht in %s oder ist schon vergeben", c.Name, c.Address, p.Masked())
+		}
+		ips[a] = true
+	}
+	return nil
+}
+
+func netmask(bits int) string { return net.IP(net.CIDRMask(bits, 32)).String() }
+
+func (c *Config) openvpnConf(dir string) string {
+	o := c.OpenVPN
+	if !o.Enabled {
+		return ""
+	}
+	p := netip.MustParsePrefix(o.Address)
+	d := filepath.Join(dir, "openvpn")
+	proto := "udp4"
+	if o.Proto == "tcp" {
+		proto = "tcp4-server"
+	}
+	var b strings.Builder
+	w := func(f string, a ...any) { fmt.Fprintf(&b, f+"\n", a...) }
+	w("mode server\ntls-server\ndev %s\ndev-type tun\ndisable-dco\ntopology subnet", ovpnIface)
+	w("ifconfig %s %s\nproto %s\nport %d", p.Addr(), netmask(p.Bits()), proto, o.Port)
+	w("ca %s/ca.crt\ncert %s/server.crt\nkey %s/server.key\ntls-crypt %s/tls-crypt.key\ndh none", d, d, d, d)
+	// Nur Geräte mit eigener Datei dürfen sich verbinden. Löschen sperrt also sofort.
+	w("remote-cert-tls client\nclient-config-dir %s/ccd\nccd-exclusive", d)
+	w("tls-version-min 1.2\ndata-ciphers AES-256-GCM:CHACHA20-POLY1305:AES-128-GCM")
+	w("keepalive 10 60\npersist-key\npersist-tun\nverb 2\nstatus %s/status 5\nstatus-version 2", d)
+	w("push \"topology subnet\"\npush \"route-gateway %s\"", p.Addr())
+	if proto == "udp4" {
+		w("explicit-exit-notify 1")
+	}
+	for _, s := range c.Services {
+		if s.Interface == ovpnIface {
+			w("push \"dhcp-option DNS %s\"", p.Addr())
+		}
+	}
+	for _, q := range o.Clients { // Änderungen an Geräten sollen den Dienst neu starten
+		w("# %s %s %t", q.ID, q.Address, q.Enabled)
+	}
+	return b.String()
+}
+
+var pkiMu sync.Mutex
+
+// pki verwaltet die Zertifikatsstelle für OpenVPN.
+type pki struct {
+	dir string
+	ca  *x509.Certificate
+	key *ecdsa.PrivateKey
+}
+
+func pemBlock(typ string, b []byte) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: b})
+}
+
+func sign(t, parent *x509.Certificate, signer *ecdsa.PrivateKey) (cert, key []byte, k *ecdsa.PrivateKey, err error) {
+	if k, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
+		return
+	}
+	if t.SerialNumber, err = rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120)); err != nil {
+		return
+	}
+	t.NotBefore = time.Now().Add(-time.Hour)
+	if parent == nil {
+		parent, signer = t, k
+	}
+	der, err := x509.CreateCertificate(rand.Reader, t, parent, &k.PublicKey, signer)
+	if err != nil {
+		return
+	}
+	kb, err := x509.MarshalPKCS8PrivateKey(k)
+	return pemBlock("CERTIFICATE", der), pemBlock("PRIVATE KEY", kb), k, err
+}
+
+func openPKI(dir string) (*pki, error) {
+	pkiMu.Lock()
+	defer pkiMu.Unlock()
+	p := &pki{dir: filepath.Join(dir, "openvpn")}
+	if err := os.MkdirAll(filepath.Join(p.dir, "ccd"), 0o700); err != nil {
+		return nil, err
+	}
+	f := func(n string) string { return filepath.Join(p.dir, n) }
+	if _, err := os.Stat(f("server.crt")); os.IsNotExist(err) {
+		ca := &x509.Certificate{Subject: pkix.Name{CommonName: "Tidegate CA"}, NotAfter: time.Now().AddDate(15, 0, 0),
+			IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
+		cc, ck, caKey, err := sign(ca, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		b, _ := pem.Decode(cc)
+		caCert, err := x509.ParseCertificate(b.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		srv := &x509.Certificate{Subject: pkix.Name{CommonName: "tidegate-server"}, NotAfter: time.Now().AddDate(15, 0, 0),
+			KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+		sc, sk, _, err := sign(srv, caCert, caKey)
+		if err != nil {
+			return nil, err
+		}
+		raw := make([]byte, 256)
+		rand.Read(raw)
+		tc := "-----BEGIN OpenVPN Static key V1-----\n"
+		for i := 0; i < 256; i += 16 {
+			tc += hex.EncodeToString(raw[i:i+16]) + "\n"
+		}
+		tc += "-----END OpenVPN Static key V1-----\n"
+		// server.crt zuletzt: Sie zeigt an, dass alles vollständig ist.
+		for _, x := range []struct {
+			n string
+			b []byte
+		}{{"ca.key", ck}, {"ca.crt", cc}, {"tls-crypt.key", []byte(tc)}, {"server.key", sk}, {"server.crt", sc}} {
+			if err := writeAtomic(f(x.n), x.b); err != nil {
+				return nil, err
+			}
+		}
+	}
+	cb, err := os.ReadFile(f("ca.crt"))
+	if err != nil {
+		return nil, err
+	}
+	kb, err := os.ReadFile(f("ca.key"))
+	if err != nil {
+		return nil, err
+	}
+	c, _ := pem.Decode(cb)
+	k, _ := pem.Decode(kb)
+	if c == nil || k == nil {
+		return nil, errors.New("OpenVPN: Zertifikatsstelle ist beschädigt")
+	}
+	if p.ca, err = x509.ParseCertificate(c.Bytes); err != nil {
+		return nil, err
+	}
+	key, err := x509.ParsePKCS8PrivateKey(k.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	p.key, _ = key.(*ecdsa.PrivateKey)
+	if p.key == nil {
+		return nil, errors.New("OpenVPN: unerwarteter Schlüsseltyp")
+	}
+	return p, nil
+}
+
+// issue stellt ein Gerätezertifikat aus. Der Schlüssel wird nicht gespeichert.
+func (p *pki) issue(id string) (map[string]string, error) {
+	t := &x509.Certificate{Subject: pkix.Name{CommonName: id}, NotAfter: time.Now().AddDate(5, 0, 0),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	c, k, _, err := sign(t, p.ca, p.key)
+	if err != nil {
+		return nil, err
+	}
+	tc, err := os.ReadFile(filepath.Join(p.dir, "tls-crypt.key"))
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"ca": string(pemBlock("CERTIFICATE", p.ca.Raw)), "cert": string(c), "key": string(k), "tlsCrypt": string(tc)}, nil
+}
+
+func (l *linux) syncOpenVPN(c *Config) error {
+	conf := c.openvpnConf(l.dir)
+	if conf != "" {
+		p, err := openPKI(l.dir)
+		if err != nil {
+			return err
+		}
+		conf += fmt.Sprintf("# CA %x\n", p.ca.SerialNumber) // neue Schlüssel nach einem Backup: neu starten
+		mask := netmask(netip.MustParsePrefix(c.OpenVPN.Address).Bits())
+		files := map[string]string{}
+		for _, q := range c.OpenVPN.Clients {
+			if q.Enabled {
+				files[q.ID] = "ifconfig-push " + q.Address + " " + mask + "\n"
+			}
+		}
+		ccd := filepath.Join(l.dir, "openvpn", "ccd")
+		for n, s := range files {
+			if err := writeAtomic(filepath.Join(ccd, n), []byte(s)); err != nil {
+				return err
+			}
+		}
+		if err := removeStale(ccd, files); err != nil {
+			return err
+		}
+	}
+	return l.ovpn.sync(filepath.Join(l.dir, "openvpn.conf"), conf)
+}
+
+func ovpnStatus(dir string) map[string]PeerStatus {
+	out := map[string]PeerStatus{}
+	b, _ := os.ReadFile(filepath.Join(dir, "openvpn", "status"))
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Split(l, ",")
+		if len(f) < 9 || f[0] != "CLIENT_LIST" || f[3] == "" { // ohne Adresse: abgewiesen
+			continue
+		}
+		rx, _ := strconv.ParseUint(f[5], 10, 64)
+		tx, _ := strconv.ParseUint(f[6], 10, 64)
+		out[f[1]] = PeerStatus{f[2], time.Now().Unix(), rx, tx}
+	}
+	return out
+}

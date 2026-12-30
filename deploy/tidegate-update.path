@@ -1,0 +1,8 @@
+[Unit]
+Description=Tidegate: auf geprüfte Updates warten
+
+[Path]
+PathExists=/var/lib/tidegate/update/ready
+
+[Install]
+WantedBy=multi-user.target
