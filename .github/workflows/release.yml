@@ -71,3 +71,25 @@ jobs:
           awk -v v="$VERSION" '/^## /{p=($2==v);next} p' CHANGELOG.md > notes.md
           [ -s notes.md ] || { echo "::error::In CHANGELOG.md fehlt ein Abschnitt zu $VERSION"; exit 1; }
           gh release create "v$VERSION" tidegate.tar.gz tidegate.tar.gz.sig SHA256SUMS --target "$GITHUB_SHA" --title "Tidegate $VERSION (Beta)" --notes-file notes.md --latest
+  # Docker-Abbild aus genau dem veröffentlichten Archiv
+  image:
+    needs: [build, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: release }
+      - run: tar xzf tidegate.tar.gz
+      - run: docker build --pull -t "$IMAGE:$VERSION" -t "$IMAGE:latest" tidegate
+      - run: test "$(docker run --rm --entrypoint tidegate "$IMAGE:$VERSION" version)" = "$VERSION"
+      - name: Hochladen
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$VERSION"
+          docker push "$IMAGE:latest"
