@@ -14,6 +14,13 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test -race ./...
+  # Bekannte Lücken in Go und der Standardbibliothek
+  vuln:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - run: go version && go run golang.org/x/vuln/cmd/govulncheck@latest ./...
   image:
     runs-on: ubuntu-24.04
     steps:
