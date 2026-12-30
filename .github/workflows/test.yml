@@ -11,6 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
+      # Immer das neueste Go, das vorinstallierte hinkt bei Sicherheitskorrekturen hinterher
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: { go-version: stable, check-latest: true, cache: false }
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test -race ./...
@@ -20,12 +23,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
+      # Immer das neueste Go, das vorinstallierte hinkt bei Sicherheitskorrekturen hinterher
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: { go-version: stable, check-latest: true, cache: false }
       - run: go version && go run golang.org/x/vuln/cmd/govulncheck@latest ./...
   image:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
+      # Immer das neueste Go, das vorinstallierte hinkt bei Sicherheitskorrekturen hinterher
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: { go-version: stable, check-latest: true, cache: false }
       - run: CGO_ENABLED=0 go build -trimpath -o tidegate .
       - run: docker build --pull -t tidegate-test .
       - run: test "$(docker run --rm --entrypoint tidegate tidegate-test version)" = "$(cat VERSION)"
@@ -35,6 +44,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
+      # Immer das neueste Go, das vorinstallierte hinkt bei Sicherheitskorrekturen hinterher
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: { go-version: stable, check-latest: true, cache: false }
       - run: |
           sudo apt-get update
           xargs sudo apt-get install -y < deploy/packages
