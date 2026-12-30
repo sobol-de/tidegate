@@ -6,7 +6,7 @@
 
 Kleine zonenbasierte Firewall für virtuelle Maschinen. Tidegate übersetzt Zonen, Regeln und Portfreigaben in nftables und bringt eine Weboberfläche mit. Ein einziges Go-Programm, keine Go-Abhängigkeiten.
 
-**Status: Beta, nur zum Testen.** Der Code hat kein Sicherheitsaudit. Nicht als einzigen Schutz direkt am Internet einsetzen. Automatische Tests mit echtem Verkehr besteht er, Erfahrung im Dauerbetrieb fehlt noch.
+**Status: Beta, nur zum Testen.** Eine unabhängige Sicherheitsprüfung gab es noch nicht, nur eine [interne](docs/sicherheitspruefung.md). Nicht als einzigen Schutz direkt am Internet einsetzen. Automatische Tests mit echtem Verkehr besteht er, Erfahrung im Dauerbetrieb fehlt noch.
 
 ## Funktionen
 
@@ -58,6 +58,13 @@ Jedes Archiv ist unterschrieben, Tidegate prüft das vor dem Einspielen zweimal.
 Einen entfernten Projektschlüssel trägt kein Update wieder ein. Ein Update läuft mit Root-Rechten, vertraue also nur Schlüsseln von Leuten, denen du voll vertraust.
 
 Ohne Internet: `tidegate.tar.gz` und `tidegate.tar.gz.sig` von der Seite der Version laden und unter **Aus Datei** hochladen.
+
+### Debian aktuell halten
+
+Tidegate aktualisiert nur sich selbst. Sicherheitsupdates für Debian, also auch für OpenVPN, strongSwan und den Kernel, holt `unattended-upgrades`. ISOs ab 1.1.1 richten das ein, sonst einmalig:
+
+    sudo apt install unattended-upgrades
+    sudo dpkg-reconfigure -plow unattended-upgrades
 
 ### Von Hand
 

@@ -154,6 +154,8 @@ func command(dir, path, addr, sock, web string, timeout time.Duration) error {
 			fmt.Print(c.swanctlConf())
 		}
 		return err
+	case "lock": // alles sperren, bis die Regeln geladen sind
+		return (&linux{}).Load(lockdown)
 	case "boot":
 		c, err := loadConfig(path)
 		if err == nil {

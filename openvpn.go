@@ -71,6 +71,14 @@ func (o OpenVPN) validate() error {
 	return nil
 }
 
+// ovpnRun ist der Ordner, den der Dienst nach Abgabe seiner Rechte noch braucht.
+func ovpnRun(dir string) string {
+	if dir == defaultDir {
+		return "/run/tidegate/openvpn"
+	}
+	return filepath.Join(dir, "openvpn-run")
+}
+
 func netmask(bits int) string { return net.IP(net.CIDRMask(bits, 32)).String() }
 
 func (c *Config) openvpnConf(dir string) string {
@@ -90,9 +98,10 @@ func (c *Config) openvpnConf(dir string) string {
 	w("ifconfig %s %s\nproto %s\nport %d", p.Addr(), netmask(p.Bits()), proto, o.Port)
 	w("ca %s/ca.crt\ncert %s/server.crt\nkey %s/server.key\ntls-crypt %s/tls-crypt.key\ndh none", d, d, d, d)
 	// Nur Geräte mit eigener Datei dürfen sich verbinden. Löschen sperrt also sofort.
-	w("remote-cert-tls client\nclient-config-dir %s/ccd\nccd-exclusive", d)
+	w("remote-cert-tls client\nclient-config-dir %s/ccd\nccd-exclusive", ovpnRun(dir))
+	w("user nobody\ngroup nogroup") // nach dem Start ohne Root-Rechte
 	w("tls-version-min 1.2\ndata-ciphers AES-256-GCM:CHACHA20-POLY1305:AES-128-GCM")
-	w("keepalive 10 60\npersist-key\npersist-tun\nverb 2\nstatus %s/status 5\nstatus-version 2", d)
+	w("keepalive 10 60\npersist-key\npersist-tun\nverb 2\nstatus %s/status 5\nstatus-version 2", ovpnRun(dir))
 	w("push \"topology subnet\"\npush \"route-gateway %s\"", p.Addr())
 	if proto == "udp4" {
 		w("explicit-exit-notify 1")
@@ -144,7 +153,7 @@ func openPKI(dir string) (*pki, error) {
 	pkiMu.Lock()
 	defer pkiMu.Unlock()
 	p := &pki{dir: filepath.Join(dir, "openvpn")}
-	if err := os.MkdirAll(filepath.Join(p.dir, "ccd"), 0o700); err != nil {
+	if err := os.MkdirAll(p.dir, 0o700); err != nil {
 		return nil, err
 	}
 	f := func(n string) string { return filepath.Join(p.dir, n) }
@@ -240,9 +249,22 @@ func (l *linux) syncOpenVPN(c *Config) error {
 				files[q.ID] = "ifconfig-push " + q.Address + " " + mask + "\n"
 			}
 		}
-		ccd := filepath.Join(l.dir, "openvpn", "ccd")
+		// Lesbar für den Dienst ohne Rechte. Hier stehen nur Kennungen und VPN-Adressen.
+		ccd := filepath.Join(ovpnRun(l.dir), "ccd")
+		if err := os.MkdirAll(ccd, 0o755); err != nil {
+			return err
+		}
+		for _, d := range []string{ovpnRun(l.dir), ccd} {
+			if err := os.Chmod(d, 0o755); err != nil {
+				return err
+			}
+		}
 		for n, s := range files {
-			if err := writeAtomic(filepath.Join(ccd, n), []byte(s)); err != nil {
+			p := filepath.Join(ccd, n)
+			if err := writeAtomic(p, []byte(s)); err != nil {
+				return err
+			}
+			if err := os.Chmod(p, 0o644); err != nil {
 				return err
 			}
 		}
@@ -255,7 +277,7 @@ func (l *linux) syncOpenVPN(c *Config) error {
 
 func ovpnStatus(dir string) map[string]PeerStatus {
 	out := map[string]PeerStatus{}
-	b, _ := os.ReadFile(filepath.Join(dir, "openvpn", "status"))
+	b, _ := os.ReadFile(filepath.Join(ovpnRun(dir), "status"))
 	for _, l := range strings.Split(string(b), "\n") {
 		f := strings.Split(l, ",")
 		if len(f) < 9 || f[0] != "CLIENT_LIST" || f[3] == "" { // ohne Adresse: abgewiesen

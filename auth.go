@@ -100,38 +100,51 @@ func readJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
 	return true
 }
 
-// verify prüft Passwort und zweiten Faktor. Prüfungen laufen nacheinander und bremsen so Rateversuche.
-func (s *Server) verify(ip, pw, code string) (authFile, int, error) {
-	if !s.loginMu.TryLock() {
-		return authFile{}, 429, errors.New("gerade läuft eine andere Prüfung, bitte kurz warten")
-	}
-	defer s.loginMu.Unlock()
-	a, err := readAuth(s.dir)
+// verify prüft Passwort und zweiten Faktor.
+func (s *Server) verify(ip, pw, code string) (a authFile, status int, err error) {
+	done, err := s.guard.enter(ip, time.Now())
 	if err != nil {
+		return a, 429, err
+	}
+	good := false
+	defer func() { done(good) }()
+	if a, err = readAuth(s.dir); err != nil {
 		return a, 403, err
 	}
 	if !a.password(pw) {
-		time.Sleep(time.Second)
 		s.audit(ip, "Falsches Passwort")
 		s.notify.badLogin(ip)
 		return a, 403, errPassword
 	}
-	if len(a.TOTP) > 0 {
-		if code == "" {
-			return a, 403, errors.New("Code aus der Authenticator-App fehlt")
-		}
-		step, ok := checkTOTP(a.TOTP, code, a.LastStep, time.Now())
-		if !ok {
-			time.Sleep(time.Second)
-			s.audit(ip, "Falscher Code für den zweiten Faktor")
-			s.notify.badLogin(ip)
-			return a, 403, errors.New("Der Code ist falsch oder abgelaufen")
-		}
-		a.LastStep = step
-		if err := a.save(s.dir); err != nil {
-			return a, 500, err
-		}
+	if len(a.TOTP) == 0 {
+		good = true
+		return a, 0, nil
 	}
+	if code == "" {
+		good = true // Das Passwort stimmt, es fehlt nur die zweite Eingabe.
+		return a, 403, errors.New("Code aus der Authenticator-App fehlt")
+	}
+	s.codeMu.Lock()
+	defer s.codeMu.Unlock()
+	now := time.Now()
+	if !s.guard.codeAllowed(now) {
+		return a, 429, errors.New("zu viele falsche Codes, bitte 15 Minuten warten. An der Konsole hilft: tidegate 2fa-off")
+	}
+	if a, err = readAuth(s.dir); err != nil { // Eine gleichzeitige Anmeldung kann den Code verbraucht haben.
+		return a, 403, err
+	}
+	step, ok := checkTOTP(a.TOTP, code, a.LastStep, now)
+	if !ok {
+		s.guard.wrongCode(now)
+		s.audit(ip, "Falscher Code für den zweiten Faktor")
+		s.notify.badLogin(ip)
+		return a, 403, errors.New("Der Code ist falsch oder abgelaufen")
+	}
+	a.LastStep = step
+	if err := a.save(s.dir); err != nil {
+		return a, 500, err
+	}
+	good = true
 	return a, 0, nil
 }
 

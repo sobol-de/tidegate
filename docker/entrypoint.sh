@@ -8,6 +8,9 @@ die() { echo "Tidegate: $*" >&2; exit 1; }
 # Im Netz des Hosts würde Tidegate den Host aussperren.
 if [ -d /sys/class/net/docker0 ]; then die "läuft im Netz des Hosts (network_mode: host). Das ist nicht erlaubt."; fi
 
+# Docker schaltet die Weiterleitung vor dem Start ein. Bis die Regeln stehen, bleibt alles zu.
+tidegate lock || die "Die Firewall-Regeln lassen sich nicht laden."
+
 find_if() {
 	i=$(ip -4 -o addr show | awk -v a="$1" '{split($4, x, "/"); if (x[1] == a) print $2}')
 	[ -n "$i" ] || die "keine Netzwerkkarte mit $1. Stimmen die Werte in .env?"

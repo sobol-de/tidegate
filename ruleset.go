@@ -194,6 +194,8 @@ func (c *Config) Render() (string, error) {
 			fmt.Fprintf(&mgmt, "\t\tiifname %s icmpv6 type echo-request accept\n", ifset(z.Interfaces))
 		}
 		if z.Masquerade {
+			// Router-Ankündigungen nur von außen, sonst könnte ein Gerät im LAN die Firewall umleiten.
+			fmt.Fprintf(&mgmt, "\t\tiifname %s icmpv6 type nd-router-advert ip6 hoplimit 255 accept\n", ifset(z.Interfaces))
 			fmt.Fprintf(&snat, "\t\toifname %s meta nfproto ipv4 masquerade\n", ifset(z.Interfaces))
 			if c.IPv6.Enabled {
 				// Antworten an den DHCPv6-Client des Systems
@@ -225,6 +227,26 @@ func (c *Config) Render() (string, error) {
 	if len(c.activeSites("ipsec")) > 0 {
 		mgmt.WriteString("\t\tudp dport { 500, 4500 } accept\n\t\tmeta l4proto esp accept\n")
 	}
+	// Gefälschte Absender: Aus den inneren Netzen kommt nur, was dorthin auch zurückfindet,
+	// und von außen nie eine Adresse, die innen zu Hause ist.
+	var outer []string
+	for _, z := range c.Zones {
+		if z.Masquerade {
+			outer = append(outer, z.Interfaces...)
+		}
+	}
+	spoof := func(cond string) (s string) {
+		drop := liveLog("drop", "spoof") + "\n"
+		if len(inner) > 0 {
+			m := "\t\tiifname " + ifset(inner) + " " + cond + "fib saddr . iif oif missing "
+			s += m + drop + m + "counter name d_drop drop\n"
+			if len(outer) > 0 {
+				m := "\t\tiifname " + ifset(outer) + " fib saddr oifname " + ifset(inner) + " "
+				s += m + drop + m + "counter name d_drop drop\n"
+			}
+		}
+		return
+	}
 	sd, err := c.sdwanChains()
 	if err != nil {
 		return "", err
@@ -234,8 +256,8 @@ func (c *Config) Render() (string, error) {
 		iif lo accept
 		ct state established,related accept
 		ct state invalid drop
-		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } ip6 hoplimit 255 accept
-` + mgmt.String() + in.String() + "\t\t" + liveLog("drop", "") + `
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept
+` + spoof("ip saddr != 0.0.0.0 ") + mgmt.String() + in.String() + "\t\t" + liveLog("drop", "") + `
 		counter name d_drop
 	}
 	chain forward {
@@ -243,7 +265,7 @@ func (c *Config) Render() (string, error) {
 		tcp flags & (syn|rst) == syn tcp option maxseg size set rt mtu
 		ct state established,related accept
 		ct state invalid drop
-` + fwd.String() + pfwd.String() + "\t\t" + liveLog("drop", "") + `
+` + spoof("") + fwd.String() + pfwd.String() + "\t\t" + liveLog("drop", "") + `
 		counter name d_drop
 	}
 	chain prerouting {

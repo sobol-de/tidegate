@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"log"
 	"math/big"
 	"net"
@@ -35,8 +36,9 @@ type Server struct {
 	m        *Manager
 	mu       sync.Mutex
 	sessions map[string]time.Time
-	newTOTP  []byte     // wartet auf den ersten Code
-	loginMu  sync.Mutex // Anmeldungen laufen nacheinander und bremsen so Rateversuche
+	newTOTP  []byte // wartet auf den ersten Code
+	guard    guard
+	codeMu   sync.Mutex // jeder Code gilt nur einmal
 	auditMu  sync.Mutex
 	live     live
 	metrics  metrics
@@ -51,7 +53,11 @@ func (s *Server) audit(user, event string) {
 	log.Printf("%s: %s", user, event)
 	s.auditMu.Lock()
 	defer s.auditMu.Unlock()
-	f, err := os.OpenFile(filepath.Join(s.dir, "audit.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	p := filepath.Join(s.dir, "audit.log")
+	if i, err := os.Stat(p); err == nil && i.Size() > auditMax {
+		os.Rename(p, p+".1") // die vorige Datei bleibt, mehr nicht
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		log.Printf("Protokoll nicht schreibbar: %v", err)
 		return
@@ -60,22 +66,30 @@ func (s *Server) audit(user, event string) {
 	json.NewEncoder(f).Encode(map[string]string{"time": time.Now().Format(time.RFC3339), "user": user, "event": event})
 }
 
+const auditMax = 2 << 20
+
+// auditTail liest nur das Ende, denn die Oberfläche fragt alle paar Sekunden.
 func (s *Server) auditTail(n int) []json.RawMessage {
 	out := []json.RawMessage{}
-	f, err := os.Open(filepath.Join(s.dir, "audit.log"))
-	if err != nil {
-		return out
-	}
-	defer f.Close()
-	for sc := bufio.NewScanner(f); sc.Scan(); {
-		if json.Valid(sc.Bytes()) {
-			out = append(out, append(json.RawMessage{}, sc.Bytes()...))
+	for _, name := range []string{"audit.log.1", "audit.log"} {
+		f, err := os.Open(filepath.Join(s.dir, name))
+		if err != nil {
+			continue
 		}
-		if len(out) > n {
-			out = out[1:]
+		const window = 64 << 10
+		cut := false
+		if i, err := f.Stat(); err == nil && i.Size() > window {
+			_, err = f.Seek(-window, io.SeekEnd)
+			cut = err == nil
 		}
+		for sc := bufio.NewScanner(f); sc.Scan(); cut = false {
+			if !cut && json.Valid(sc.Bytes()) { // Die erste Zeile kann angeschnitten sein.
+				out = append(out, append(json.RawMessage{}, sc.Bytes()...))
+			}
+		}
+		f.Close()
 	}
-	return out
+	return out[max(0, len(out)-n):]
 }
 
 func reply(w http.ResponseWriter, code int, v any) {

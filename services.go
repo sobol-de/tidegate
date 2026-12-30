@@ -193,7 +193,7 @@ func (c *Config) validateServices() error {
 
 func validKey(s string) bool {
 	k, err := base64.StdEncoding.Strict().DecodeString(s)
-	return err == nil && len(k) == 32
+	return err == nil && len(k) == 32 && b64(k) == s // Go überliest sonst Zeilenumbrüche
 }
 
 func (w WireGuard) validate() error {

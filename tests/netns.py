@@ -135,6 +135,22 @@ try:
         api("api/apply", new); api("api/confirm", {})
         ok("VLAN wieder entfernt", ns("fw", "ip link show lan0.20", False).returncode != 0)
 
+    # Gefälschte Absender: Die Regel erlaubt LAN-Adressen aus jeder Zone
+    sp = json.loads(json.dumps(new))
+    sp["rules"].insert(0, dict(id="spf", enabled=True, action="accept", source="10.0.0.0/24", destination="", protocol="udp", ports="5555", log=False, comment="", **{"from": "any"}, to="lan"))
+    api("api/apply", sp); api("api/confirm", {})
+    ns("wan", "ip addr add 10.0.0.77/32 dev lo"); ns("wan", "ip route replace 10.0.0.2/32 via 203.0.113.1")
+    def udp(src):
+        p = subprocess.Popen(["ip", "netns", "exec", PFX + "lan", "python3", "-c", "import socket;s=socket.socket(2,2);s.bind(('0.0.0.0',5555));s.settimeout(3);print(s.recv(9).decode())"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True); time.sleep(1.5)
+        ns("wan", f"""python3 -c "import socket;s=socket.socket(2,2);s.bind(('{src}',0));s.sendto(b'hallo',('10.0.0.2',5555))" """)
+        return p.communicate()[0].strip()
+    ok("gefälschte LAN-Adresse aus dem WAN wird verworfen", udp("10.0.0.77") == "")
+    sp["rules"][0]["source"] = ""; api("api/apply", sp); api("api/confirm", {})
+    ok("Gegenprobe: echte Adresse kommt durch", udp("203.0.113.2") == "hallo")
+    ns("wan", "ip addr del 10.0.0.77/32 dev lo"); ns("wan", "ip route del 10.0.0.2/32")
+    ok("fremder Benutzer kommt nicht an den Kern", b"200" not in subprocess.run(["setpriv", "--reuid=65534", "--clear-groups", "python3", "-c", f"import socket;s=socket.socket(1);s.connect('{d}/run/core.sock');s.send(b'GET /api/ping HTTP/1.0\\r\\n\\r\\n');print(s.recv(80))"], capture_output=True).stdout)
+    api("api/apply", new); api("api/confirm", {})
+
     # DHCP und DNS
     procs.append(subprocess.Popen(["ip", "netns", "exec", PFX + "wan", "dnsmasq", "-k", "--conf-file=/dev/null", "--pid-file=", "--no-resolv", "--no-hosts", "--address=/example.test/198.51.100.7"], stderr=subprocess.DEVNULL))
     def dns(n, server, name):
@@ -253,7 +269,15 @@ try:
     nc = dict(email={}, webhook=dict(enabled=True, url="http://10.0.0.2:8095/x", format="json"), events=["login", "service"])
     ok("Webhook gespeichert", api("api/notify", nc)[0] == 200 and api("api/state")[2]["notify"]["config"]["webhook"]["enabled"])
     ok("Testnachricht kommt an", api("api/notify/test", {})[2] == {"webhook": ""} and "Testnachricht" in open(hook).read())
-    for _ in range(5): api("api/login", {"password": "falsch"})
+    for _ in range(5): # nach dem dritten Fehler bremst Tidegate
+        while api("api/login", {"password": "falsch"})[0] == 429: time.sleep(.5)
+    ok("Rateversuche werden gebremst", api("api/login", {"password": "nur-fuer-den-test"})[0] == 429)
+    ns("lan", f"ip addr add 10.0.0.3/24 dev {PFX}lan0")
+    other = ("import http.client,ssl,json;c=http.client.HTTPSConnection('10.0.0.1',8443,timeout=15,context=ssl._create_unverified_context(),source_address=('10.0.0.3',0));"
+             "c.request('POST','/api/login',json.dumps(dict(password='nur-fuer-den-test')));print(c.getresponse().status)")
+    ok("andere Geräte können sich weiter anmelden", subprocess.run(["ip", "netns", "exec", PFX + "lan", "python3", "-c", other], capture_output=True, text=True).stdout.strip() == "200")
+    ns("lan", f"ip addr del 10.0.0.3/24 dev {PFX}lan0")
+    while api("api/login", {"password": "nur-fuer-den-test"})[0] == 429: time.sleep(.5)
     for _ in range(20):
         if "Falsche Anmeldungen" in open(hook).read(): break
         time.sleep(.5)
@@ -261,7 +285,8 @@ try:
     ok("Benachrichtigungen ohne Anmeldung nicht änderbar", api("api/notify", nc, ck="")[0] == 401)
 
     # Backup und Versionen
-    f = api("api/backup", {"password": "backup-passwort-1"})[2]
+    ok("Backup braucht das Passwort der Oberfläche", api("api/backup", {"password": "backup-passwort-1"})[0] == 403)
+    f = api("api/backup", {"password": "backup-passwort-1", "login": "nur-fuer-den-test"})[2]
     old = open(d + "/wg.key").read()
     ok("Backup ist verschlüsselt", "wg.key" not in json.dumps(f) and api("api/restore", dict(password="falsch-falsch-falsch", file=f))[0] == 400)
     open(d + "/wg.key", "w").write(json.loads(json.dumps(api("api/wgkeys", {})[2]))["private"] + "\n")
@@ -276,8 +301,10 @@ try:
         return "%06d" % ((struct.unpack(">I", x[o:o + 4])[0] & 0x7fffffff) % 10**6)
     pw = "nur-fuer-den-test"
     sec = base64.b32decode(api("api/totp/start", {})[2]["secret"])
-    s, ck, _ = api("api/totp/enable", dict(password=pw, code=code(sec, -1)))
+    if time.time() % 30 > 12: time.sleep(30 - time.time() % 30) # beide Codes brauchen denselben Zeitschritt
+    s, ck, r = api("api/totp/enable", dict(password=pw, code=code(sec, -1)))
     ok("zweiter Faktor eingeschaltet", s == 200)
+    if s != 200: print("       ", s, r)
     ok("alte Sitzungen sind abgemeldet", api("api/state")[0] == 401)
     r = api("api/login", {"password": pw})
     ok("Passwort allein reicht nicht mehr", r[0] == 403 and r[2]["needCode"])
@@ -313,6 +340,7 @@ try:
     for _ in range(14):
         time.sleep(1); s = "laptop1" in api("api/state")[2]["vpn"]["ovpn"]
         if s: break
+    ok("OpenVPN läuft ohne Root-Rechte", "nobody" in sh("ps -eo user,args | grep [o]penvpn.conf", False).stdout)
     ok("Status zeigt das OpenVPN-Gerät", s)
     o.kill(); o.wait(); time.sleep(.3)
     o = client(api("api/ovpncert", {"id": "fremd"})[2], "fremd")

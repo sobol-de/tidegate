@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const version = "1.1.0"
+const version = "1.1.1"
 
 const fineStep = 10 // Sekunden
 

@@ -188,8 +188,13 @@ func listHistory(dir string) []string { // neueste zuerst
 
 func (s *Server) backupRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/backup", s.auth(func(w http.ResponseWriter, r *http.Request, u string) {
-		var in struct{ Password string }
+		var in struct{ Password, Login, Code string }
 		if !readJSON(w, r, 4096, &in) {
+			return
+		}
+		// Ein Backup enthält alle Schlüssel. Eine offene Sitzung allein reicht dafür nicht.
+		if _, st, err := s.verify(u, in.Login, in.Code); err != nil {
+			fail(w, st, err)
 			return
 		}
 		c, left := s.m.State()
