@@ -25,4 +25,11 @@ jobs:
           xargs sudo apt-get install -y < deploy/packages
       - run: CGO_ENABLED=0 go build -trimpath -o tidegate .
       - run: sudo modprobe -a 8021q wireguard tun xfrm_interface nfnetlink_log || true
+      # Der Test startet eigene strongSwan-Dienste mit Dateien unter /tmp. Der Dienst
+      # des Systems und seine AppArmor-Profile wären dabei im Weg.
+      - run: |
+          sudo systemctl disable --now strongswan || true
+          for p in usr.sbin.charon-systemd usr.sbin.swanctl; do
+            sudo apparmor_parser -R "/etc/apparmor.d/$p" || true
+          done
       - run: sudo python3 tests/netns.py
