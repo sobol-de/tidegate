@@ -1,0 +1,6 @@
+*
+!tidegate
+!deploy/packages
+!docker/entrypoint.sh
+!LICENSE
+!FONT-LICENSE.txt
