@@ -1,0 +1,28 @@
+name: Test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race ./...
+  # Echter Verkehr durch Netzwerk-Namespaces
+  netns:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - run: |
+          sudo apt-get update
+          xargs sudo apt-get install -y < deploy/packages
+      - run: CGO_ENABLED=0 go build -trimpath -o tidegate .
+      - run: sudo modprobe -a 8021q wireguard tun xfrm_interface nfnetlink_log || true
+      - run: sudo python3 tests/netns.py
