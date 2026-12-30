@@ -12,8 +12,10 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -170,11 +172,22 @@ func command(dir, path, addr, sock, web string, timeout time.Duration) error {
 	case "serve":
 		s := &Server{dir: dir, sessions: map[string]time.Time{}}
 		s.m = &Manager{sys: newLinux(dir, s.audit), path: path, timeout: timeout, audit: s.audit}
+		s.metrics.dir = filepath.Join(stateDir(dir), "verlauf")
+		s.metrics.load()
+		s.notify.init(dir, func(e string) { s.audit("system", e) })
+		stop := make(chan os.Signal, 1)
+		signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
+		go func() {
+			<-stop
+			s.metrics.save(true)
+			os.Exit(0) // Regeln und Tunnel bleiben im Kernel
+		}()
 		go s.live.run()
 		go s.metrics.run(func() uint64 { return s.m.sys.Counters()["d_drop"].Packets })
 		if err := s.m.Start(); err != nil {
 			return err
 		}
+		go s.notify.run(s)
 		return s.listenCore(sock)
 	}
 	flag.Usage()

@@ -9,14 +9,9 @@ import (
 	"time"
 )
 
-const version = "1.0.1"
+const version = "1.1.0"
 
-// Verlauf im Speicher: 1 Stunde in 10-Sekunden-Schritten, 24 Stunden in Minuten.
-// Nach einem Neustart beginnt er neu.
-const (
-	fineStep, fineLen     = 10, 360
-	coarseStep, coarseLen = 60, 1440
-)
+const fineStep = 10 // Sekunden
 
 type sample struct {
 	Time    int64                 `json:"time"`
@@ -35,17 +30,12 @@ type SysInfo struct {
 }
 
 type metrics struct {
-	mu           sync.Mutex
-	fine, coarse []sample
-	sys          SysInfo
-}
-
-func push(l []sample, s sample, n int) []sample {
-	l = append(l, s)
-	if len(l) > n {
-		l = append([]sample{}, l[len(l)-n:]...)
-	}
-	return l
+	mu     sync.Mutex
+	hist   [4][]sample // je Stufe, siehe history.go
+	sys    SysInfo
+	dir    string
+	saveMu sync.Mutex
+	saved  [4]int64
 }
 
 // average fasst feine Schritte zu einem groben zusammen.
@@ -66,7 +56,7 @@ func (m *metrics) run(blocked func() uint64) {
 	var lastBlocked, busy, total uint64
 	lastTime := time.Now()
 	seen := false
-	for n := 1; ; n++ {
+	for {
 		now := time.Now()
 		dt := now.Sub(lastTime).Seconds()
 		s := sample{Time: now.Unix(), Rates: map[string][2]float64{}}
@@ -91,28 +81,13 @@ func (m *metrics) run(blocked func() uint64) {
 			m.sys.CPU = float64(b2-busy) * 100 / float64(t2-total)
 		}
 		if seen {
-			m.fine = push(m.fine, s, fineLen)
-			if k := coarseStep / fineStep; len(m.fine)%k == 0 && len(m.fine) < fineLen || len(m.fine) == fineLen && n%k == 0 {
-				m.coarse = push(m.coarse, average(m.fine[len(m.fine)-k:]), coarseLen)
-			}
+			m.add(s)
 		}
 		m.mu.Unlock()
 		last, lastTime, lastBlocked, busy, total, seen = cur, now, b, b2, t2, true
+		m.save(false)
 		time.Sleep(fineStep * time.Second)
 	}
-}
-
-func (m *metrics) list(day bool) []sample {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !day {
-		return append([]sample{}, m.fine...)
-	}
-	out := []sample{} // je 5 Minuten reichen für 24 Stunden
-	for i := 0; i < len(m.coarse); i += 5 {
-		out = append(out, average(m.coarse[i:min(i+5, len(m.coarse))]))
-	}
-	return out
 }
 
 func cpuTimes() (busy, total uint64) {

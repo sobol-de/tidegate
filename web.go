@@ -40,6 +40,7 @@ type Server struct {
 	auditMu  sync.Mutex
 	live     live
 	metrics  metrics
+	notify   notifier
 }
 
 type connKey struct{}
@@ -165,8 +166,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/login", s.login)
 	s.authRoutes(mux)
 	s.backupRoutes(mux)
+	s.notifyRoutes(mux)
 	mux.HandleFunc("GET /api/metrics", s.auth(func(w http.ResponseWriter, r *http.Request, _ string) {
-		reply(w, 200, s.metrics.list(r.URL.Query().Get("range") == "24h"))
+		reply(w, 200, s.metrics.list(r.URL.Query().Get("range")))
 	}))
 	mux.HandleFunc("GET /api/live", s.auth(func(w http.ResponseWriter, r *http.Request, _ string) {
 		reply(w, 200, s.live.list())
@@ -191,7 +193,7 @@ func (s *Server) handler() http.Handler {
 		host, _ := os.Hostname()
 		a, _ := readAuth(s.dir)
 		reply(w, 200, map[string]any{"config": c.redacted(), "pendingSeconds": left, "counters": s.m.sys.Counters(), "interfaces": listInterfaces(), "hostname": host, "audit": s.auditTail(100), "leases": readLeases(s.dir), "vpn": s.vpnState(c), "uplinks": s.m.sys.Uplinks(),
-			"block": s.m.sys.Block(), "system": s.metrics.system(), "health": s.m.sys.Health(c), "history": listHistory(s.dir), "totp": len(a.TOTP) > 0, "update": updateState(s.dir)})
+			"block": s.m.sys.Block(), "system": s.metrics.system(), "health": s.m.sys.Health(c), "history": listHistory(s.dir), "totp": len(a.TOTP) > 0, "update": updateState(s.dir), "notify": s.notify.state()})
 	}))
 	mux.HandleFunc("POST /api/wgkeys", s.auth(func(w http.ResponseWriter, r *http.Request, _ string) {
 		// Der private Schlüssel des Geräts wird nur hier ausgegeben und nicht gespeichert.

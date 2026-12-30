@@ -19,7 +19,7 @@ import (
 )
 
 // Schlüssel, die zu einem Backup gehören. Das Passwort der Oberfläche gehört nicht dazu.
-var keyFiles = []string{"wg.key", "openvpn/ca.key", "openvpn/ca.crt", "openvpn/tls-crypt.key", "openvpn/server.key", "openvpn/server.crt"}
+var keyFiles = []string{"wg.key", "openvpn/ca.key", "openvpn/ca.crt", "openvpn/tls-crypt.key", "openvpn/server.key", "openvpn/server.crt", notifyFile}
 
 type backupFile struct {
 	Tidegate int    `json:"tidegate,omitempty"`
@@ -110,6 +110,11 @@ func openBackup(f backupFile, pw string) (*Config, map[string][]byte, error) {
 	files := map[string][]byte{}
 	if err := json.Unmarshal(plain, &files); err != nil {
 		return nil, nil, err
+	}
+	if b, ok := files[notifyFile]; ok {
+		if _, err := parseNotify(b); err != nil {
+			return nil, nil, err
+		}
 	}
 	c, err := parseConfig(bytes.NewReader(files["config.json"]))
 	delete(files, "config.json")

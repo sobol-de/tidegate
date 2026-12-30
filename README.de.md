@@ -12,7 +12,8 @@ Kleine zonenbasierte Firewall für virtuelle Maschinen. Tidegate übersetzt Zone
 
 - Zonen, VLANs, Aliase, Regeln (erste passende gilt, Rest wird verworfen)
 - NAT nach außen und Portfreigaben, auch aus dem LAN über die öffentliche Adresse
-- Übersicht mit Durchsatz (1 und 24 Stunden), Netzplan, Dienste- und Systemstatus
+- Übersicht mit Durchsatz (1 Stunde bis 1 Jahr), Netzplan, Dienste- und Systemstatus
+- Benachrichtigungen per E-Mail und Webhook (ntfy oder JSON) bei Störungen, mit Bremse bei wackeligen Leitungen
 - Live-Ansicht gesperrter Verbindungen, daraus direkt Regeln erstellen
 - Zwei-Faktor-Anmeldung, verschlüsseltes Backup, die letzten 30 Versionen
 - DNS-Blocklisten mit Ausnahmen, täglich aktualisiert
@@ -74,7 +75,8 @@ An der VM-Konsole `/etc/tidegate/config.json` korrigieren, `tidegate check` ausf
 - Kein IDS.
 - IPsec: nur IKEv2 mit gemeinsamem Schlüssel. Getestet mit strongSwan als Gegenstelle, mit anderen Herstellern noch nicht.
 - SD-WAN lenkt nach Adressen und Ports, erkennt aber keine Anwendungen. Bei einem Ausfall bauen sich Verbindungen neu auf. Adressen außer für VLANs verwaltet das Betriebssystem.
-- Verlaufsdaten liegen nur im Arbeitsspeicher und beginnen nach einem Neustart neu.
+- Der Verlauf wird alle 15 Minuten gespeichert. Nach einem Stromausfall fehlt höchstens das Stück seit dem letzten Speichern.
+- Fällt die ganze Firewall aus, kann sie nichts melden. Dafür brauchst du eine Überwachung von außen. Wartende Meldungen gehen bei einem Neustart verloren.
 - Ein Administrator, keine Rollen.
 - Backups enthalten das Passwort der Oberfläche nicht.
 - Tidegate direkt im System und Docker auf derselben VM vertragen sich nicht. Für Docker-Hosts gibt es den Container.

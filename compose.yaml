@@ -1,8 +1,7 @@
 # Tidegate als Container. Vorher .env.example nach .env kopieren und anpassen.
 services:
   tidegate:
-    build: .
-    image: tidegate:1.0.1
+    image: ghcr.io/sobol-de/tidegate:1.1.0
     container_name: tidegate
     hostname: tidegate
     init: true
@@ -28,6 +27,7 @@ services:
     volumes:
       - config:/etc/tidegate
       - web:/var/lib/tidegate-web
+      - state:/var/lib/tidegate
     networks:
       wan:
         ipv4_address: ${WAN_ADDRESS:?}
@@ -37,6 +37,7 @@ services:
 volumes:
   config:
   web:
+  state:
 
 networks:
   wan:

@@ -29,14 +29,14 @@ def get(n, ip, port):
 
 API = r'''
 import sys,json,http.client,ssl
-c=http.client.HTTPSConnection("10.0.0.1",8443,timeout=4,context=ssl._create_unverified_context())
+c=http.client.HTTPSConnection("10.0.0.1",8443,timeout=float(sys.argv[4]),context=ssl._create_unverified_context())
 p,ck,extra=sys.argv[1],sys.argv[2],json.loads(sys.argv[3]);b=sys.stdin.read()
 c.request("POST" if b else "GET","/"+p,b or None,{"Cookie":ck,**extra})
 r=c.getresponse();print(json.dumps([r.status,r.getheader("Set-Cookie"),r.read().decode()]))
 '''
 cookie = ""
-def api(path, body=None, where="lan", extra=None, ck=None):
-    r = subprocess.run(["ip", "netns", "exec", PFX + where, "python3", "-c", API, path, cookie if ck is None else ck, json.dumps(extra or {})],
+def api(path, body=None, where="lan", extra=None, ck=None, wait=15):
+    r = subprocess.run(["ip", "netns", "exec", PFX + where, "python3", "-c", API, path, cookie if ck is None else ck, json.dumps(extra or {}), str(wait)],
                        input="" if body is None else json.dumps(body), capture_output=True, text=True)
     if r.returncode: return (0, None, None)
     s, c, t = json.loads(r.stdout)
@@ -114,7 +114,7 @@ try:
     out = json.loads(json.dumps(new))
     out["zones"][0]["management"], out["zones"][1]["management"] = True, False
     api("api/apply", out)
-    ok("ausgesperrt: LAN kommt nicht mehr an die Oberfläche", api("api/state")[0] == 0)
+    ok("ausgesperrt: LAN kommt nicht mehr an die Oberfläche", api("api/state", wait=2)[0] == 0)
     time.sleep(4)
     ok("automatisch zurückgerollt", api("api/state")[0] == 200 and api("api/state")[2]["config"] == new)
 
@@ -244,6 +244,21 @@ try:
         v6["ipv6"]["nat"] = True; put(v6)
         ok("IPv6-NAT ersetzt die Quelle", get("lan", "fd99::2", 8086) == "fd99::1")
         ok("IPv6 wieder aus", put(sv) is True and get("lan", "fd99::2", 8086) is None)
+
+    # Benachrichtigungen: Webhook zu einem Rechner im LAN
+    HOOK = ("import http.server,sys\nclass H(http.server.BaseHTTPRequestHandler):\n def do_POST(s):\n  b=s.rfile.read(int(s.headers['Content-Length'])).decode();open(sys.argv[1],'a').write(b);s.send_response(200);s.end_headers()\n"
+            "http.server.HTTPServer(('0.0.0.0',8095),H).serve_forever()")
+    hook = d + "/hook.txt"; open(hook, "w").close()
+    procs.append(subprocess.Popen(["ip", "netns", "exec", PFX + "lan", "python3", "-c", HOOK, hook], stderr=subprocess.DEVNULL)); time.sleep(1.5)
+    nc = dict(email={}, webhook=dict(enabled=True, url="http://10.0.0.2:8095/x", format="json"), events=["login", "service"])
+    ok("Webhook gespeichert", api("api/notify", nc)[0] == 200 and api("api/state")[2]["notify"]["config"]["webhook"]["enabled"])
+    ok("Testnachricht kommt an", api("api/notify/test", {})[2] == {"webhook": ""} and "Testnachricht" in open(hook).read())
+    for _ in range(5): api("api/login", {"password": "falsch"})
+    for _ in range(20):
+        if "Falsche Anmeldungen" in open(hook).read(): break
+        time.sleep(.5)
+    ok("falsche Anmeldungen werden gemeldet", open(hook).read().count('"event":"login"') == 1)
+    ok("Benachrichtigungen ohne Anmeldung nicht änderbar", api("api/notify", nc, ck="")[0] == 401)
 
     # Backup und Versionen
     f = api("api/backup", {"password": "backup-passwort-1"})[2]

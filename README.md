@@ -20,7 +20,8 @@ The web interface and most code comments are in German.
 - DHCP and DNS (dnsmasq), fixed leases, DNS blocklists
 - VPN for devices (WireGuard, OpenVPN) and sites (WireGuard, IPsec IKEv2)
 - Multi-WAN with monitoring, failover, load balancing and policy routing
-- Live view of blocked connections, throughput history, audit log
+- Live view of blocked connections, throughput history up to one year, audit log
+- Alerts by email and webhook (ntfy or JSON)
 - Two-factor login, encrypted backups, the last 30 configurations
 - One-click updates with signature checks and automatic rollback
 - A broken configuration locks everything down

@@ -2,10 +2,15 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -332,13 +338,6 @@ func TestMetrics(t *testing.T) {
 	if a.Time != 2 || a.Blocked != 7 || a.Rates["a"] != [2]float64{20, 3} {
 		t.Fatal(a)
 	}
-	var l []sample
-	for i := range 20 {
-		l = push(l, sample{Time: int64(i)}, 5)
-	}
-	if len(l) != 5 || l[0].Time != 15 {
-		t.Fatal(l)
-	}
 }
 
 func TestDHCPRange(t *testing.T) {
@@ -462,6 +461,286 @@ func TestSigners(t *testing.T) {
 	if _, err := os.Stat(signersPath(d)); err == nil {
 		t.Fatal("leere Liste muss Updates abschalten")
 	}
+}
+
+func TestHistory(t *testing.T) {
+	m := &metrics{dir: t.TempDir()}
+	now := time.Now().Unix() / 86400 * 86400
+	start := now - 3*86400
+	put := func(from, to int64) {
+		for x := from; x <= to; x += 10 {
+			m.add(sample{Time: x, Rates: map[string][2]float64{"wan0": {100, 50}}, Blocked: 1})
+		}
+	}
+	put(start, start+86400)
+	m.save(true)
+	n := &metrics{dir: m.dir} // Neustart mit einer Lücke von 2 Stunden
+	n.load()
+	m = n
+	put(start+86400+7200, now)
+	if len(m.hist[0]) != 360 || len(m.hist[1]) != 1440 || len(m.hist[2]) < 3*48-5 || len(m.hist[3]) < 11 {
+		t.Fatal(len(m.hist[0]), len(m.hist[1]), len(m.hist[2]), len(m.hist[3]))
+	}
+	for i, l := range m.hist {
+		for j, x := range l {
+			if x.Rates["wan0"] != [2]float64{100, 50} && (x.Rates["wan0"][0] < 99.99 || x.Rates["wan0"][0] > 100.01) || j > 0 && bucket(l[j-1].Time, tiers[i].step) >= bucket(x.Time, tiers[i].step) {
+				t.Fatal(i, j, x)
+			}
+		}
+	}
+	if x := m.hist[2][10]; x.Blocked != 180 { // 30 Minuten zu je 6 Paketen
+		t.Fatal(x)
+	}
+	sum := uint64(0)
+	for _, x := range m.list("7d") {
+		sum += x.Blocked
+	}
+	if want := uint64(3*8640 - 720); sum < want-200 || sum > want+200 {
+		t.Fatal(sum, want)
+	}
+	for v, max := range map[string]int{"1h": 360, "24h": 289, "7d": 337, "30d": 361, "1y": 367, "quatsch": 360} {
+		if l := m.list(v); l == nil || len(l) > max {
+			t.Fatal(v, len(l))
+		}
+	}
+	// Uhr läuft rückwärts: neue Werte kommen trotzdem an
+	m.add(sample{Time: now - 86400})
+	if l := m.hist[1]; l[len(l)-1].Time > now-86400 {
+		t.Fatal("Werte aus der Zukunft blockieren")
+	}
+	os.WriteFile(m.path(1), []byte("kaputt"), 0o600)
+	k := &metrics{dir: m.dir}
+	k.load()
+	if len(k.hist[1]) != 0 || len(k.hist[2]) == 0 {
+		t.Fatal("eine kaputte Stufe darf die anderen nicht mitreißen")
+	}
+}
+
+func TestWatch(t *testing.T) {
+	now := time.Now()
+	w := &watch{}
+	run := func(ok bool, n int) (out []verdict) {
+		for range n {
+			now = now.Add(checkStep)
+			if v := w.step(ok, 4, now); v != silent {
+				out = append(out, v)
+			}
+		}
+		return
+	}
+	eq := func(got []verdict, want ...verdict) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Fatal(got, want)
+		}
+	}
+	eq(run(true, 10))
+	eq(run(false, 3)) // kurzer Aussetzer
+	eq(run(true, 5))
+	eq(run(false, 20), wentDown)
+	eq(run(true, 20), cameBack)
+	eq(run(false, 4), wentDown)
+	eq(run(true, 4), cameBack)
+	eq(run(false, 4), flapping)
+	eq(run(true, 100)) // eine Stunde Ruhe
+	eq(run(false, 50))
+	eq(run(true, 200), cameBack)
+	eq(run(false, 4), wentDown)
+}
+
+func TestNotify(t *testing.T) {
+	d := t.TempDir()
+	good := Notify{Email: Email{Enabled: true, Host: "mail.example", Port: 465, TLS: "tls", User: "u", Password: "p", From: "a@example.org", To: []string{"b@example.org"}}, Webhook: Webhook{Enabled: true, URL: "https://ntfy.example/x", Format: "ntfy", Token: "tk"}, Events: allEvents}
+	if err := good.validate(); err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range []func(n *Notify){
+		func(n *Notify) { n.Email.Host = "a b" }, func(n *Notify) { n.Email.TLS = "" }, func(n *Notify) { n.Email.From = "a@b\r\nBcc: x@y" },
+		func(n *Notify) { n.Email.To = []string{"X <b@example.org>"} }, func(n *Notify) { n.Email.To = nil }, func(n *Notify) { n.Email.Password = "" },
+		func(n *Notify) { n.Webhook.URL = "file:///etc/passwd" }, func(n *Notify) { n.Webhook.URL = "https://u:p@x/" }, func(n *Notify) { n.Webhook.URL = "http://x/" },
+		func(n *Notify) { n.Webhook.Token = "a\r\nX: y" }, func(n *Notify) { n.Webhook.Format = "xml" }, func(n *Notify) { n.Events = []string{"quatsch"} },
+	} {
+		n := good
+		f(&n)
+		if n.validate() == nil {
+			t.Fatal(i, "hätte abgelehnt werden müssen")
+		}
+	}
+	// Geheimnisse bleiben, gehen aber nie an einen anderen Server
+	n := good
+	n.Email.Password, n.Webhook.Token = "", ""
+	n.keepSecrets(good)
+	if n.Email.Password != "p" || n.Webhook.Token != "tk" {
+		t.Fatal(n)
+	}
+	n.Email.Password, n.Webhook.Token, n.Email.Host, n.Webhook.URL = "", "", "boese.example", "https://boese.example/"
+	n.keepSecrets(good)
+	if n.Email.Password != "" || n.Webhook.Token != "" {
+		t.Fatal("Geheimnis an fremden Server übernommen")
+	}
+
+	// eigene CA für Mailserver und Webhook
+	type got struct {
+		h    http.Header
+		body string
+	}
+	hooks := make(chan got, 9)
+	status := 200
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		hooks <- got{r.Header, string(b)}
+		w.Header().Set("Location", "/anders")
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	msg := &message{Event: evSite, Title: "Störung: Büro", Text: "Standort Büro ist nicht verbunden.", Bad: true, Time: time.Now()}
+	hook := Webhook{Enabled: true, URL: srv.URL, Format: "ntfy", Token: "geheim"}
+	if err := hook.send(msg); err == nil || !strings.Contains(err.Error(), "Zertifikat") {
+		t.Fatal("fremdes Zertifikat angenommen", err)
+	}
+	rootCAs.RootCAs = pool
+	defer func() { rootCAs.RootCAs = nil }()
+	if err := hook.send(msg); err != nil {
+		t.Fatal(err)
+	}
+	if g := <-hooks; g.h.Get("Authorization") != "Bearer geheim" || g.h.Get("Priority") != "high" || !strings.Contains(g.body, "Büro") {
+		t.Fatal(g)
+	}
+	hook.Format = "json"
+	hook.send(msg)
+	var j map[string]any
+	if g := <-hooks; json.Unmarshal([]byte(g.body), &j) != nil || j["title"] != "Störung: Büro" || j["problem"] != true {
+		t.Fatal(g)
+	}
+	status = 302
+	if hook.send(msg) == nil || len(hooks) != 1 {
+		t.Fatal("Weiterleitung darf nicht verfolgt werden")
+	}
+
+	for _, mode := range []string{"tls", "starttls", "plain"} {
+		mails := make(chan string, 1)
+		port := smtpServer(t, srv.TLS.Certificates[0], mode, mails)
+		e := Email{Enabled: true, Host: "127.0.0.1", Port: port, TLS: mode, User: "u", Password: "p", From: "fw@example.org", To: []string{"b@example.org"}}
+		if mode == "plain" { // Server ohne Verschlüsselung: Passwort darf nicht hinaus
+			e.TLS = "starttls"
+			if err := e.send(msg); err == nil || !strings.Contains(err.Error(), "STARTTLS") {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := e.send(msg); err != nil {
+			t.Fatal(mode, err)
+		}
+		if m := <-mails; !strings.Contains(m, "Subject: =?utf-8?q?") || !strings.Contains(m, "B=C3=BCro") || strings.Count(m, "Subject:") != 1 {
+			t.Fatal(m)
+		}
+	}
+
+	// Warteschlange: erst Fehler, dann Zustellung
+	c := Notify{Webhook: Webhook{Enabled: true, URL: srv.URL, Format: "json"}, Events: []string{evLogin}}
+	b, _ := json.Marshal(c)
+	os.WriteFile(filepath.Join(d, notifyFile), b, 0o600)
+	var x notifier
+	x.init(d, func(string) {})
+	x.push(evDisk, "abgewählt", "", true)
+	for range 20 {
+		x.badLogin("192.0.2.9")
+	}
+	if q := x.queues["webhook"]; len(q) != 1 || !strings.Contains(q[0].Text, "192.0.2.9") {
+		t.Fatal(len(q))
+	}
+	m := x.queues["webhook"][0]
+	x.result("webhook", m, errors.New("weg"), false)
+	if len(x.queues["webhook"]) != 1 || !m.next.After(time.Now()) || x.lastErr["webhook"] == "" {
+		t.Fatal("Meldung darf bei einem Fehler nicht verloren gehen")
+	}
+	x.result("webhook", m, nil, false)
+	if len(x.queues["webhook"]) != 0 || x.lastErr["webhook"] != "" {
+		t.Fatal("zugestellt, steht aber noch in der Schlange")
+	}
+	if clean("a\r\nBcc: x\x00", 50) != "aBcc: x" {
+		t.Fatal(clean("a\r\nBcc: x\x00", 50))
+	}
+	s, _ := json.Marshal(x.state())
+	if strings.Contains(string(s), "geheim") {
+		t.Fatal("Token im Status")
+	}
+}
+
+// smtpServer nimmt eine Mail an. Bei plain bietet er keine Verschlüsselung an.
+func smtpServer(t *testing.T, cert tls.Certificate, mode string, out chan string) int {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := &tls.Config{Certificates: []tls.Certificate{cert}}
+	go func() {
+		defer l.Close()
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		if mode == "tls" {
+			c = tls.Server(c, conf)
+		}
+		r := bufio.NewReader(c)
+		say := func(s string) { io.WriteString(c, s+"\r\n") }
+		say("220 test ESMTP")
+		secure := mode == "tls"
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				return
+			}
+			switch f := strings.ToUpper(strings.TrimSpace(line)); {
+			case strings.HasPrefix(f, "EHLO"):
+				if mode == "starttls" && !secure {
+					say("250-test\r\n250 STARTTLS")
+				} else if mode == "starttls" {
+					say("250-test\r\n250 AUTH LOGIN")
+				} else {
+					say("250-test\r\n250 AUTH PLAIN")
+				}
+			case f == "STARTTLS":
+				say("220 los")
+				c = tls.Server(c, conf)
+				r, secure = bufio.NewReader(c), true
+			case f == "AUTH LOGIN":
+				say("334 VXNlcm5hbWU6")
+				u, _ := r.ReadString('\n')
+				say("334 UGFzc3dvcmQ6")
+				p, _ := r.ReadString('\n')
+				if strings.TrimSpace(u) != "dQ==" || strings.TrimSpace(p) != "cA==" {
+					say("535 falsch")
+				} else {
+					say("235 ok")
+				}
+			case strings.HasPrefix(f, "AUTH PLAIN"):
+				say("235 ok")
+			case f == "DATA":
+				say("354 los")
+				var b strings.Builder
+				for {
+					x, err := r.ReadString('\n')
+					if err != nil || x == ".\r\n" {
+						break
+					}
+					b.WriteString(x)
+				}
+				out <- b.String()
+				say("250 ok")
+			case f == "QUIT":
+				say("221 tschüss")
+				c.Close()
+				return
+			default:
+				say("250 ok")
+			}
+		}
+	}()
+	return l.Addr().(*net.TCPAddr).Port
 }
 
 func TestRelease(t *testing.T) {

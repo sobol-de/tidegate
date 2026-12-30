@@ -113,6 +113,7 @@ func (s *Server) verify(ip, pw, code string) (authFile, int, error) {
 	if !a.password(pw) {
 		time.Sleep(time.Second)
 		s.audit(ip, "Falsches Passwort")
+		s.notify.badLogin(ip)
 		return a, 403, errPassword
 	}
 	if len(a.TOTP) > 0 {
@@ -123,6 +124,7 @@ func (s *Server) verify(ip, pw, code string) (authFile, int, error) {
 		if !ok {
 			time.Sleep(time.Second)
 			s.audit(ip, "Falscher Code für den zweiten Faktor")
+			s.notify.badLogin(ip)
 			return a, 403, errors.New("Der Code ist falsch oder abgelaufen")
 		}
 		a.LastStep = step

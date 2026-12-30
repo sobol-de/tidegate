@@ -19,7 +19,7 @@ Die LAN-Karte des Hosts braucht keine IP-Adresse. Hat sie eine, ist der Host von
 
     tar xzf tidegate.tar.gz && cd tidegate
     cp .env.example .env          # und anpassen
-    docker compose up -d --build
+    docker compose up -d
     docker compose exec tidegate tidegate passwd
 
 Danach ist die Weboberfläche unter `https://LAN_ADDRESS:8443` erreichbar, aus dem WAN nur vom Rechner in `ADMIN_IP`.
@@ -32,10 +32,14 @@ Danach ist die Weboberfläche unter `https://LAN_ADDRESS:8443` erreichbar, aus d
 
     docker compose logs -f                              # Protokoll
     docker compose exec tidegate tidegate 2fa-off       # Handy verloren
-    docker compose up -d --build                        # nach dem Entpacken einer neuen Version
+    docker compose pull && docker compose up -d         # neue Version, siehe unten
     docker compose down                                 # anhalten, die Konfiguration bleibt
 
-Die Konfiguration liegt im Volume `config`. `docker compose down -v` löscht sie. Steht der Container, haben die Geräte im LAN kein Internet, es wird also nichts ungeschützt weitergeleitet.
+Zum Aktualisieren trägst du in `compose.yaml` bei `image` die neue Version ein und führst den Befehl oben aus. Welche es gibt, steht auf der Seite der [Versionen](https://github.com/sobol-de/tidegate/releases). Das Abbild gibt es für amd64. Du kannst es auch selbst bauen:
+
+    docker compose -f compose.yaml -f compose.build.yaml up -d --build
+
+Die Konfiguration liegt im Volume `config`, der Verlauf in `state`. `docker compose down -v` löscht beides. Steht der Container, haben die Geräte im LAN kein Internet, es wird also nichts ungeschützt weitergeleitet.
 
 ## Unterschiede zur VM
 

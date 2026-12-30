@@ -117,6 +117,10 @@ func (m *Manager) apply(c *Config, keys map[string][]byte, user, event string) e
 		return err
 	}
 	if keys != nil {
+		// Backups vor 1.1 kennen keine Benachrichtigungen, dann bleiben die jetzigen.
+		if b, err := os.ReadFile(filepath.Join(m.dir(), notifyFile)); err == nil && keys[notifyFile] == nil {
+			keys[notifyFile] = b
+		}
 		if err := stageKeys(m.dir(), keys); err != nil {
 			return errors.Join(err, undoKeys(m.dir()))
 		}
