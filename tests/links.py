@@ -60,6 +60,9 @@ try:
     ns("lan", f"ip addr add 10.0.0.2/24 dev {PFX}lan0"); ns("lan", "ip route add default via 10.0.0.1"); ns("fw", "ip addr add 10.0.0.1/24 dev lan0")
     bg("isp", "python3", "-c", SRV, "80"); bg("lan", "python3", "-c", SRV, "8080")
     d = tempfile.mkdtemp(); os.chmod(d, 0o711)
+    # pppd und udhcpc rufen das Programm ohne die Sonderrechte von root auf. In einem
+    # privaten Ordner wie /home/runner könnten sie es nicht starten.
+    BIN = shutil.copy(BIN, d + "/tidegate"); os.chmod(BIN, 0o755)
     dn = lambda: bg("isp", "dnsmasq", "-k", "--conf-file=/dev/null", "--pid-file=", "--no-resolv", "--no-hosts", "--address=/example.test/198.51.100.7", f"--dhcp-leasefile={d}/isp.leases", "--dhcp-range=203.0.113.50,203.0.113.60,2m", "--dhcp-authoritative", f"--dhcp-option=6,203.0.113.1", out=open(d + "/isp.log", "a"))
     dhcpd = dn()
     sh(f"{BIN} -dir {d} init wan0 lan0")
