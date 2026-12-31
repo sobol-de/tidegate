@@ -50,8 +50,11 @@ jobs:
       - run: |
           sudo apt-get update
           xargs sudo apt-get install -y < deploy/packages
+          # nur für die Tests: nachgestellter Anbieter und PPPoE im Kernel
+          sudo apt-get install -y pppoe busybox
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
       - run: CGO_ENABLED=0 go build -trimpath -o tidegate .
-      - run: sudo modprobe -a 8021q wireguard tun xfrm_interface nfnetlink_log || true
+      - run: sudo modprobe -a 8021q wireguard tun xfrm_interface nfnetlink_log pppoe || true
       # Der Test startet eigene strongSwan-Dienste mit Dateien unter /tmp. Der Dienst
       # des Systems und seine AppArmor-Profile wären dabei im Weg.
       - run: |
@@ -60,3 +63,4 @@ jobs:
             sudo apparmor_parser -R "/etc/apparmor.d/$p" || true
           done
       - run: sudo python3 tests/netns.py
+      - run: sudo python3 tests/links.py
