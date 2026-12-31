@@ -1,5 +1,15 @@
 # Änderungen
 
+## 1.2.0
+
+- Neue Seite „Internet“: Tidegate baut den Anschluss selbst auf, mit Zugangsdaten vom Anbieter (PPPoE), fester Adresse oder DHCP. Dazu VLAN-ID, MTU, eigene DNS-Server, Verbindungsstatus und „Neu verbinden“.
+- Die LAN-Adresse lässt sich in der Oberfläche ändern, DHCP-Bereich und feste Geräte ziehen mit um
+- Für solche Änderungen gibt es 5 statt 1 Minute zum Bestätigen, danach kommt die alte Einstellung zurück
+- Meldung, wenn das Internet ausfällt, auch ohne SD-WAN
+- SD-WAN erkennt eigene Routen jetzt auch, wenn das System ihnen einen Namen gibt
+
+Nach dem Update bleibt alles, wie es war. Erst wenn du unter „Internet“ etwas einrichtest, übernimmt Tidegate die Netzwerkkarte vom Betriebssystem. PPPoE ist gegen einen nachgestellten Anbieter getestet, an einem echten Anschluss noch nicht. Beta, nur zum Testen.
+
 ## 1.1.1
 
 Sicherheitsupdate nach einer internen Prüfung. Bitte einspielen.

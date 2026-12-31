@@ -113,6 +113,7 @@ func (c *Config) families(src, dst string) ([]string, error) {
 // Render übersetzt eine geprüfte Konfiguration in ein nft-Skript.
 // nft lädt das Skript als eine Transaktion: ganz oder gar nicht.
 func (c *Config) Render() (string, error) {
+	c = c.effective()
 	var in, fwd, dnat, pfwd, snat, mgmt, cnt strings.Builder
 	for _, r := range c.Rules {
 		fmt.Fprintf(&cnt, "\tcounter r_%s {}\n", r.ID)

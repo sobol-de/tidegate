@@ -18,7 +18,9 @@ func TestSecurityInjection(t *testing.T) {
 	base := func() *Config {
 		c := starter("wan0", "lan0")
 		c.Aliases = []Alias{{"liste", []string{"10.1.0.0/16"}}}
-		c.VLANs = []VLAN{{"lan0", 20, "10.0.20.1/24"}}
+		c.VLANs = []VLAN{{Parent: "lan0", ID: 20, Address: "10.0.20.1/24"}}
+		c.Zones[0].Interfaces = append(c.Zones[0].Interfaces, "wan1", "wan2")
+		c.Links = []Link{{Interface: "wan0", Mode: "pppoe", User: "nutzer#1@x.example", Password: "geheim", VLAN: 7}, {Interface: "wan1", Mode: "static", Address: "198.51.100.9/24", Gateway: "198.51.100.1", DNS: []string{"9.9.9.9"}}, {Interface: "wan2", Mode: "dhcp"}, {Interface: "lan0", Mode: "static", Address: "10.0.0.1/24"}}
 		c.Rules = append(c.Rules, Rule{ID: "x1", Enabled: true, Action: "accept", From: "lan", To: "wan", Source: "liste", Destination: "9.9.9.9", Protocol: "tcp", Ports: "80", Log: true, Comment: "k"})
 		c.PortForwards = []PortForward{{ID: "p1", Enabled: true, From: "wan", Source: "liste", Protocol: "tcp", Port: 80, TargetIP: "10.0.0.5", TargetPort: 80}}
 		c.Services = []Service{{Interface: "lan0", DHCP: true, Start: "10.0.0.100", End: "10.0.0.120", Hours: 1, Address6: "fd12:3456:789a:1::1/64"}}
@@ -38,7 +40,11 @@ func TestSecurityInjection(t *testing.T) {
 		if err != nil {
 			return "RENDER " + err.Error()
 		}
-		return s + "\x1e" + c.dnsmasqConf("/d", "u") + "\x1e" + c.WireGuard.conf("K") + "\x1e" + c.siteWGConf("K") + "\x1e" + c.openvpnConf("/d") + "\x1e" + c.swanctlConf()
+		out := s + "\x1e" + c.dnsmasqConf("/d", "u") + "\x1e" + c.WireGuard.conf("K") + "\x1e" + c.siteWGConf("K") + "\x1e" + c.openvpnConf("/d") + "\x1e" + c.swanctlConf()
+		for _, k := range c.Links {
+			out += "\x1e" + strings.NewReplacer("$(", "", "`", "").Replace(k.pppConf("ppp0", "/self", "/lease")) // pppd kennt beides nicht
+		}
+		return out
 	}
 	if err := base().Validate(); err != nil {
 		t.Fatal(err)

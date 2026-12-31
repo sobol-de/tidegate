@@ -46,6 +46,9 @@ func (f *fake) SyncVPN(*Config) error         { return nil }
 func (f *fake) Health(*Config) []ServiceState { return nil }
 func (f *fake) Block() BlockStatus            { return BlockStatus{} }
 func (f *fake) Uplinks() []UplinkStatus       { return nil }
+func (f *fake) SyncLinks(*Config) error       { return nil }
+func (f *fake) Links() []LinkStatus           { return nil }
+func (f *fake) Reconnect(string) error        { return nil }
 func (f *fake) SyncServices(c *Config) error {
 	if len(c.Services) > 0 {
 		return errors.New("dienst kaputt")

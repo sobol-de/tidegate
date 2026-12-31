@@ -48,19 +48,20 @@ install -m 0755 deploy/setup.sh /usr/local/sbin/tidegate-setup
 install -d -m 0755 /usr/local/lib/tidegate
 install -m 0755 deploy/update.sh /usr/local/lib/tidegate/update.sh
 install -m 0644 deploy/*.service deploy/*.path /etc/systemd/system/
-printf '8021q\nwireguard\ntun\nxfrm_interface\nnfnetlink_log\n' > /etc/modules-load.d/tidegate.conf
-units="tidegate-boot.service tidegate.service tidegate-web.service tidegate-update.path"
+printf '8021q\nwireguard\ntun\nxfrm_interface\nnfnetlink_log\npppoe\n' > /etc/modules-load.d/tidegate.conf
+units="tidegate-boot.service tidegate.service tidegate-web.service tidegate-update.path tidegate-net.path"
 if [ $mode = image ]; then
 	systemctl enable strongswan.service $units tidegate-setup.service serial-getty@ttyS0.service
 	exit 0
 fi
-modprobe -a 8021q wireguard tun xfrm_interface nfnetlink_log || echo "Hinweis: Nicht alle Kernelmodule ließen sich laden."
+modprobe -a 8021q wireguard tun xfrm_interface nfnetlink_log pppoe || echo "Hinweis: Nicht alle Kernelmodule ließen sich laden."
 systemctl daemon-reload
 systemctl enable --now strongswan.service
 [ -e /etc/tidegate/config.json ] || tidegate init "$1" "$2"
 [ -e /etc/tidegate/auth.json ] || [ $mode = update ] || tidegate passwd
 tidegate trust project
 systemctl enable $units
+systemctl start tidegate-net.path
 systemctl restart tidegate.service tidegate-web.service
 systemctl start tidegate-update.path
 if [ $mode = normal ]; then

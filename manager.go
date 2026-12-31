@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -50,10 +51,11 @@ func (m *Manager) activate(c *Config, strict bool) error {
 	if err := m.sys.Load(s); err != nil {
 		return err
 	}
-	if err := m.sys.SyncVLANs(c.VLANs); err != nil {
+	if err := m.sys.SyncVLANs(append(c.linkVLANs(), c.VLANs...)); err != nil {
 		return err
 	}
 	for _, f := range []func() error{
+		func() error { return m.sys.SyncLinks(c) },
 		func() error { return m.sys.SyncVPN(c) },
 		func() error { return m.sys.SyncServices(c) },
 	} {
@@ -137,10 +139,14 @@ func (m *Manager) apply(c *Config, keys map[string][]byte, user, event string) e
 	}
 	m.pending = c
 	m.applied = time.Now()
-	m.deadline = m.applied.Add(m.timeout)
+	wait := m.timeout
+	if a, _ := json.Marshal(c.Links); !sameLinks(a, m.confirmed.Links) {
+		wait *= 5 // Einwahl abwarten, unter neuer Adresse anmelden
+	}
+	m.deadline = m.applied.Add(wait)
 	m.gen++
 	gen := m.gen
-	m.timer = time.AfterFunc(m.timeout, func() {
+	m.timer = time.AfterFunc(wait, func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		if m.pending != nil && m.gen == gen {
@@ -149,6 +155,11 @@ func (m *Manager) apply(c *Config, keys map[string][]byte, user, event string) e
 	})
 	m.audit(user, event)
 	return nil
+}
+
+func sameLinks(a []byte, old []Link) bool {
+	b, _ := json.Marshal(old)
+	return string(a) == string(b)
 }
 
 // Confirm verlangt eine Verbindung, die nach dem Anwenden aufgebaut wurde. Bestehende

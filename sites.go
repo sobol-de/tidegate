@@ -126,6 +126,10 @@ func (c *Config) redacted() *Config {
 	for i := range d.Sites {
 		d.Sites[i].PSK = ""
 	}
+	d.Links = append([]Link{}, c.Links...)
+	for i := range d.Links {
+		d.Links[i].Password = ""
+	}
 	return &d
 }
 
@@ -135,6 +139,13 @@ func (c *Config) keepSecrets(old *Config) {
 		for _, o := range old.Sites {
 			if c.Sites[i].PSK == "" && o.ID == c.Sites[i].ID {
 				c.Sites[i].PSK = o.PSK
+			}
+		}
+	}
+	for i, k := range c.Links {
+		for _, o := range old.Links {
+			if k.Mode == "pppoe" && k.Password == "" && o.Interface == k.Interface && o.User == k.User {
+				c.Links[i].Password = o.Password
 			}
 		}
 	}

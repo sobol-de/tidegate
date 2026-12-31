@@ -200,6 +200,13 @@ func (s *sdwan) status() []UplinkStatus {
 	return append([]UplinkStatus{}, s.st...)
 }
 
+// forget lässt alle Routen neu setzen, nachdem ein Anschluss weg war: Der Kernel hat sie dann verworfen.
+func (s *sdwan) forget() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.have = map[string]string{}
+}
+
 func (s *sdwan) sync(cfg SDWAN) error {
 	j, _ := json.Marshal(cfg)
 	s.mu.Lock()
@@ -280,7 +287,7 @@ func (s *sdwan) refresh(i int) {
 	u, st := s.cfg.Uplinks[i], &s.st[i]
 	gw := u.Gateway
 	if gw == "" {
-		out, _ := run("", "ip", "-4", "route", "show", "default", "dev", u.Interface)
+		out, _ := run("", "ip", "-N", "-4", "route", "show", "default", "dev", u.Interface) // -N: sonst steht da isis statt 187
 		for _, l := range strings.Split(out, "\n") {
 			if m := reVia.FindStringSubmatch(l); m != nil && !strings.Contains(l, "proto "+ownProto) {
 				gw = m[1]

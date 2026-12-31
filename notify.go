@@ -550,6 +550,12 @@ type condition struct {
 
 func conditions(c *Config, health []ServiceState, ups []UplinkStatus, sites map[string]SiteStatus, sys SysInfo) (out []condition) {
 	for _, h := range health {
+		if h.Name == "Internet" {
+			if h.On && !c.SDWAN.Enabled {
+				out = append(out, condition{evUplink, "internet", h.Name, h.OK, 2, "Das Internet ist ausgefallen", "Das Internet ist wieder da"})
+			}
+			continue
+		}
 		if h.On && h.Name != "SD-WAN" { // dort meldet jeder Anschluss einzeln
 			out = append(out, condition{evService, "d:" + h.Name, h.Name, h.OK, 4, h.Name + " läuft nicht", h.Name + " läuft wieder"})
 		}

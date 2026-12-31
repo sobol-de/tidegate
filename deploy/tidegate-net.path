@@ -1,0 +1,8 @@
+[Unit]
+Description=Tidegate: Netzwerkkarten übernehmen oder zurückgeben
+
+[Path]
+PathExists=/run/tidegate/links/request
+
+[Install]
+WantedBy=multi-user.target

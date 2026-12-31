@@ -17,6 +17,7 @@ The web interface and most code comments are in German.
 - Zones, VLANs, aliases and rules. The first match wins, everything else is dropped.
 - Outbound NAT and port forwards, including hairpin NAT
 - New rules must be confirmed within 60 seconds, otherwise the old ones come back
+- Internet access via PPPoE, static address or DHCP, optional VLAN tag. PPPoE needs a modem or a router in bridge mode in front.
 - DHCP and DNS (dnsmasq), fixed leases, DNS blocklists
 - VPN for devices (WireGuard, OpenVPN) and sites (WireGuard, IPsec IKEv2)
 - Multi-WAN with monitoring, failover, load balancing and policy routing
@@ -28,7 +29,7 @@ The web interface and most code comments are in German.
 
 ## Installation
 
-You need a fresh Debian 13 VM (amd64) with two network cards. Configure both addresses in Debian first and give the LAN card a static one. Download `tidegate.tar.gz` from the [latest release](https://github.com/sobol-de/tidegate/releases/latest), then:
+You need a fresh Debian 13 VM (amd64) with two network cards. Configure both addresses in Debian first and give the LAN card a static one. You can switch to PPPoE or other addresses later on the “Internet” page. Download `tidegate.tar.gz` from the [latest release](https://github.com/sobol-de/tidegate/releases/latest), then:
 
     tar xzf tidegate.tar.gz
     ip -br link                                   # card names
@@ -59,6 +60,7 @@ On the VM console, fix `/etc/tidegate/config.json`, run `tidegate check`, then `
     CGO_ENABLED=0 go build -trimpath -o tidegate .   # Go 1.25 or newer
     go test ./...                                    # needs ssh-keygen
     sudo python3 tests/netns.py                      # real traffic in network namespaces
+    sudo python3 tests/links.py                      # PPPoE, DHCP and static addresses
 
 Known limits and more details are in the [German README](README.de.md). Please report security problems privately, see [SECURITY.md](SECURITY.md).
 

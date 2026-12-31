@@ -1,1 +1,1 @@
-nftables iproute2 dnsmasq-base wireguard-tools openvpn strongswan-swanctl charon-systemd libstrongswan-standard-plugins conntrack iputils-ping openssh-client ca-certificates
+nftables iproute2 dnsmasq-base wireguard-tools openvpn strongswan-swanctl charon-systemd libstrongswan-standard-plugins conntrack iputils-ping openssh-client ca-certificates ppp udhcpc

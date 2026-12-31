@@ -183,7 +183,7 @@ func (c *Config) validateServices() error {
 			return fmt.Errorf("Ausnahme %q ist keine Domain", d)
 		}
 	}
-	for _, f := range []func() error{c.WireGuard.validate, c.OpenVPN.validate, c.validateSites, c.validateSDWAN} {
+	for _, f := range []func() error{c.validateLinks, c.WireGuard.validate, c.OpenVPN.validate, c.validateSites, c.validateSDWAN} {
 		if err := f(); err != nil {
 			return err
 		}
@@ -236,6 +236,9 @@ func (c *Config) checkLocal(addrs map[string][]netip.Prefix) error {
 	}
 	for _, i := range []string{wgIface, ovpnIface, siteIface, ipsecIface} {
 		delete(addrs, i)
+	}
+	if err := c.checkLinks(addrs); err != nil {
+		return err
 	}
 	// Jedes VPN-Netz muss frei sein, sonst laufen Antworten in die falsche Richtung.
 	add := func(name, cidr string) error {
@@ -317,6 +320,8 @@ func (c *Config) dnsmasqConf(dir, uid string) string {
 		for _, u := range c.DNS.Upstreams {
 			p("server=%s", u)
 		}
+	} else if c.outerLinks() { // vom Anbieter, dnsmasq liest Änderungen selbst nach
+		p("resolv-file=%s", linkResolv)
 	}
 	for _, s := range c.Services {
 		p("interface=%s\ninterface-name=tidegate.%s,%s", s.Interface, c.domain(), s.Interface)
@@ -370,6 +375,17 @@ type child struct {
 	conf string
 	cmd  *exec.Cmd
 	done chan struct{}
+	out  *tail
+}
+
+// output liefert die letzten Meldungen des Dienstes.
+func (d *child) output() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.out == nil {
+		return ""
+	}
+	return d.out.String()
 }
 
 func (d *child) sync(path, conf string) error {
@@ -410,9 +426,10 @@ func (d *child) sync(path, conf string) error {
 }
 
 func (d *child) start(path string) error {
-	var out tail
+	out := &tail{}
+	d.out = out
 	cmd := exec.Command(d.bin, d.args(path)...)
-	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.Stdout, cmd.Stderr = out, out
 	early := make(chan struct{})
 	if err := cmd.Start(); err != nil {
 		return err

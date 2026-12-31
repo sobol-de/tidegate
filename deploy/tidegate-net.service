@@ -1,0 +1,10 @@
+[Unit]
+Description=Tidegate: Netzwerkkarten übernehmen oder zurückgeben
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tidegate net-handover
+TimeoutStartSec=60
+# Der DHCP-Client, den ifup beim Zurückgeben startet, muss weiterlaufen.
+KillMode=process

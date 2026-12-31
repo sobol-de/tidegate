@@ -37,6 +37,12 @@ const usage = `tidegate [-dir /etc/tidegate] BEFEHL
 
 func main() {
 	log.SetFlags(0)
+	if p := os.Getenv("TIDEGATE_LINK"); p != "" { // von pppd oder udhcpc aufgerufen
+		if err := linkHook(p); err != nil {
+			log.Fatal("Anschluss: ", err)
+		}
+		return
+	}
 	dir := flag.String("dir", defaultDir, "Konfigurationsordner")
 	addr := flag.String("listen", fmt.Sprintf(":%d", webPort), "Adresse der Weboberfläche")
 	sock := flag.String("sock", defaultSock, "Verbindung zwischen Kern und Weboberfläche")
@@ -154,6 +160,8 @@ func command(dir, path, addr, sock, web string, timeout time.Duration) error {
 			fmt.Print(c.swanctlConf())
 		}
 		return err
+	case "net-handover": // von tidegate-net.service gestartet
+		return handover()
 	case "lock": // alles sperren, bis die Regeln geladen sind
 		return (&linux{}).Load(lockdown)
 	case "boot":

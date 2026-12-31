@@ -6,7 +6,7 @@ umask 077
 U=/var/lib/tidegate/update
 OLD=/var/lib/tidegate/previous
 MARK=/run/tidegate-update.running
-UNITS="tidegate.service tidegate-boot.service tidegate-setup.service tidegate-web.service tidegate-update.service tidegate-update.path"
+UNITS="tidegate.service tidegate-boot.service tidegate-setup.service tidegate-web.service tidegate-update.service tidegate-update.path tidegate-net.service tidegate-net.path"
 work=$(mktemp -d /var/lib/tidegate/work.XXXXXX)
 trap 'rm -rf "$work" "$MARK"' EXIT
 

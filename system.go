@@ -19,6 +19,9 @@ type System interface {
 	Check(script string) error
 	Load(script string) error
 	SyncVLANs(v []VLAN) error
+	SyncLinks(c *Config) error
+	Links() []LinkStatus
+	Reconnect(iface string) error
 	SyncVPN(c *Config) error
 	SyncServices(c *Config) error
 	EnableForwarding() error
@@ -37,6 +40,7 @@ type linux struct {
 	dir       string
 	dns, ovpn child
 	wan       sdwan
+	links     links
 	mu        sync.Mutex // schützt die VPN-Felder
 	vpnCfg    *Config
 	vpnRetry  bool
@@ -103,7 +107,7 @@ func newLinux(dir string, audit func(user, event string)) *linux {
 		args: func(p string) []string { return []string{"--keep-in-foreground", "--conf-file=" + p} },
 		test: func(p string) error { _, err := run("", "dnsmasq", "--test", "--conf-file="+p); return err }}
 	l.ovpn = child{name: "OpenVPN", bin: "openvpn", args: func(p string) []string { return []string{"--config", p} }}
-	l.wan.audit = audit
+	l.wan.audit, l.links.audit, l.links.changed = audit, audit, l.wan.forget
 	go l.maintain()
 	go l.updateLists()
 	return l
@@ -155,7 +159,7 @@ func (l *linux) syncWG(name, conf string) error {
 }
 
 func (l *linux) SyncServices(c *Config) error {
-	return errors.Join(l.syncIPv6(c), l.syncDNS(c), l.wan.sync(c.SDWAN))
+	return errors.Join(l.syncIPv6(c), l.syncDNS(c), l.wan.sync(c.effective().SDWAN))
 }
 
 // sysctl schreibt nur bei Bedarf. Im Container ist /proc/sys schreibgeschützt,
@@ -171,7 +175,7 @@ func sysctl(path, val string) error {
 func (l *linux) syncIPv6(c *Config) error {
 	want := map[string]string{}
 	if c.IPv6.Enabled {
-		for _, z := range c.Zones {
+		for _, z := range c.effective().Zones {
 			for _, i := range z.Interfaces {
 				if z.Masquerade { // sonst ignoriert der Kernel als Router die Ankündigungen des Anbieters
 					sysctl("ipv6/conf/"+i+"/accept_ra", "2")
@@ -208,7 +212,22 @@ func (l *linux) syncIPv6(c *Config) error {
 	return sysctl("ipv6/conf/all/forwarding", map[bool]string{true: "1", false: "0"}[c.IPv6.Enabled])
 }
 
-func (l *linux) Uplinks() []UplinkStatus { return l.wan.status() }
+// Uplinks nennt die Karte, auch wenn der Verkehr über ppp0 läuft.
+func (l *linux) Uplinks() []UplinkStatus {
+	out := l.wan.status()
+	for _, k := range l.links.status() {
+		for i := range out {
+			if out[i].Interface == k.Device {
+				out[i].Interface = k.Interface
+			}
+		}
+	}
+	return out
+}
+
+func (l *linux) SyncLinks(c *Config) error    { return l.links.sync(c) }
+func (l *linux) Links() []LinkStatus          { return l.links.status() }
+func (l *linux) Reconnect(iface string) error { return l.links.reconnect(iface) }
 
 func (l *linux) SyncVLANs(want []VLAN) error {
 	keep := map[string]bool{}
@@ -247,8 +266,10 @@ func (l *linux) SyncVLANs(want []VLAN) error {
 				return err
 			}
 		}
-		if err := setAddr(n, v.Address); err != nil {
-			return err
+		if !v.link {
+			if err := setAddr(n, v.Address); err != nil {
+				return err
+			}
 		}
 		if _, err := run("", "ip", "link", "set", n, "up"); err != nil {
 			return err

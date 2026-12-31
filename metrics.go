@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const version = "1.1.1"
+const version = "1.2.0"
 
 const fineStep = 10 // Sekunden
 
@@ -165,6 +165,7 @@ func (l *linux) Health(c *Config) []ServiceState {
 		{"Standorte (WireGuard)", wgSites, wg1},
 		{"Standorte (IPsec)", ipsec, sec},
 		{"SD-WAN", c.SDWAN.Enabled, up},
+		{"Internet", c.outerLinks(), l.links.online()},
 	}
 }
 

@@ -206,7 +206,7 @@ func (s *Server) handler() http.Handler {
 		c, left := s.m.State()
 		host, _ := os.Hostname()
 		a, _ := readAuth(s.dir)
-		reply(w, 200, map[string]any{"config": c.redacted(), "pendingSeconds": left, "counters": s.m.sys.Counters(), "interfaces": listInterfaces(), "hostname": host, "audit": s.auditTail(100), "leases": readLeases(s.dir), "vpn": s.vpnState(c), "uplinks": s.m.sys.Uplinks(),
+		reply(w, 200, map[string]any{"config": c.redacted(), "pendingSeconds": left, "counters": s.m.sys.Counters(), "interfaces": listInterfaces(), "hostname": host, "audit": s.auditTail(100), "leases": readLeases(s.dir), "vpn": s.vpnState(c), "uplinks": s.m.sys.Uplinks(), "links": s.m.sys.Links(),
 			"block": s.m.sys.Block(), "system": s.metrics.system(), "health": s.m.sys.Health(c), "history": listHistory(s.dir), "totp": len(a.TOTP) > 0, "update": updateState(s.dir), "notify": s.notify.state()})
 	}))
 	mux.HandleFunc("POST /api/wgkeys", s.auth(func(w http.ResponseWriter, r *http.Request, _ string) {
@@ -249,6 +249,19 @@ func (s *Server) handler() http.Handler {
 			return
 		}
 		reply(w, 200, m)
+	}))
+	mux.HandleFunc("POST /api/reconnect", s.auth(func(w http.ResponseWriter, r *http.Request, u string) {
+		var in struct{ Interface string }
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in) != nil || !reIface.MatchString(in.Interface) {
+			fail(w, 400, errors.New("ungültige Anfrage"))
+			return
+		}
+		if err := s.m.sys.Reconnect(in.Interface); err != nil {
+			fail(w, 400, err)
+			return
+		}
+		s.audit(u, "Internet über "+in.Interface+" neu verbunden")
+		reply(w, 200, map[string]bool{"ok": true})
 	}))
 	mux.HandleFunc("POST /api/apply", s.auth(func(w http.ResponseWriter, r *http.Request, u string) {
 		c, err := decodeConfig(http.MaxBytesReader(w, r.Body, 1<<20))

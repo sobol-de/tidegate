@@ -18,6 +18,7 @@ Kleine zonenbasierte Firewall für virtuelle Maschinen. Tidegate übersetzt Zone
 - Zwei-Faktor-Anmeldung, verschlüsseltes Backup, die letzten 30 Versionen
 - DNS-Blocklisten mit Ausnahmen, täglich aktualisiert
 - Neue Regeln müssen innerhalb von 60 Sekunden bestätigt werden, sonst kommen die alten zurück
+- Internetzugang mit Zugangsdaten (PPPoE), fester Adresse oder DHCP, auf Wunsch mit VLAN-ID. Für PPPoE steht ein Modem oder ein Router im Modem-Betrieb davor.
 - DHCP und DNS für innere Netze (dnsmasq), feste Zuordnungen, Geräteliste
 - VPN für Geräte: WireGuard (QR-Code) und OpenVPN (Datei mit eigenem Zertifikat)
 - VPN für Standorte: WireGuard und IPsec (IKEv2, strongSwan)
@@ -27,7 +28,7 @@ Kleine zonenbasierte Firewall für virtuelle Maschinen. Tidegate übersetzt Zone
 
 ## Installation
 
-Frische Debian-VM mit zwei Netzwerkkarten, amd64. Die Adressen beider Karten vorher in Debian einrichten, die LAN-Karte fest.
+Frische Debian-VM mit zwei Netzwerkkarten, amd64. Die Adressen beider Karten vorher in Debian einrichten, die LAN-Karte fest. Später lassen sie sich unter „Internet“ in der Oberfläche ändern.
 
     ip -br link                          # Namen der Karten
     sudo ./deploy/install.sh ens18 ens19 # WAN LAN
@@ -81,7 +82,9 @@ An der VM-Konsole `/etc/tidegate/config.json` korrigieren, `tidegate check` ausf
 - Neue Sperrregeln trennen bestehende Verbindungen nicht (Live, Verbindungen trennen).
 - Kein IDS.
 - IPsec: nur IKEv2 mit gemeinsamem Schlüssel. Getestet mit strongSwan als Gegenstelle, mit anderen Herstellern noch nicht.
-- SD-WAN lenkt nach Adressen und Ports, erkennt aber keine Anwendungen. Bei einem Ausfall bauen sich Verbindungen neu auf. Adressen außer für VLANs verwaltet das Betriebssystem.
+- SD-WAN lenkt nach Adressen und Ports, erkennt aber keine Anwendungen. Bei einem Ausfall bauen sich Verbindungen neu auf.
+- PPPoE ist gegen einen nachgestellten Anbieter getestet, nicht an einem echten Anschluss. Es geht nur IPv4 über PPPoE, MTU höchstens 1492.
+- Karten ohne Eintrag unter „Internet“ verwaltet das Betriebssystem (NetworkManager oder ifupdown). Mit systemd-networkd ist die Übernahme noch ungetestet. Im Container gibt es die Seite nicht.
 - Der Verlauf wird alle 15 Minuten gespeichert. Nach einem Stromausfall fehlt höchstens das Stück seit dem letzten Speichern.
 - Fällt die ganze Firewall aus, kann sie nichts melden. Dafür brauchst du eine Überwachung von außen. Wartende Meldungen gehen bei einem Neustart verloren.
 - Ein Administrator, keine Rollen.

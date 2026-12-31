@@ -1,7 +1,7 @@
 # Tidegate als Container. Vorher .env.example nach .env kopieren und anpassen.
 services:
   tidegate:
-    image: ghcr.io/sobol-de/tidegate:1.1.1
+    image: ghcr.io/sobol-de/tidegate:1.2.0
     container_name: tidegate
     hostname: tidegate
     init: true

@@ -70,7 +70,10 @@ while :; do
 	[ "$wan" != "$lan" ] || { echo "WAN und LAN müssen verschiedene Karten sein."; continue; }
 
 	wanaddr=dhcp
-	if ! yes_ "WAN-Adresse automatisch per DHCP?" j; then
+	if yes_ "WAN-Adresse automatisch per DHCP?" j; then :
+	elif ! yes_ "Feste WAN-Adresse jetzt eintragen? (n: Zugangsdaten vom Anbieter, später in der Weboberfläche unter Internet)" j; then
+		wanaddr=web
+	else
 		while :; do ask "WAN-Adresse, z. B. 192.168.1.2/24" ""; cidr "$REPLY_" && break; done
 		wanaddr=$REPLY_
 		while :; do ask "Gateway" ""; addr "$REPLY_" && break; done
@@ -115,6 +118,8 @@ pw=""
 	echo "auto $wan"
 	if [ "$wanaddr" = dhcp ]; then
 		echo "iface $wan inet dhcp"
+	elif [ "$wanaddr" = web ]; then
+		echo "iface $wan inet manual"
 	else
 		printf 'iface %s inet static\n\taddress %s\n\tgateway %s\n' "$wan" "$wanaddr" "$wangw"
 	fi
@@ -123,7 +128,7 @@ pw=""
 } > "$NETCONF.neu"
 [ ! -e "$NETCONF" ] || cp "$NETCONF" "$NETCONF.vor-tidegate"
 mv "$NETCONF.neu" "$NETCONF"
-[ "$wanaddr" = dhcp ] || echo "nameserver $wandns" > "${TIDEGATE_RESOLV:-/etc/resolv.conf}"
+[ "$wanaddr" = dhcp ] || [ "$wanaddr" = web ] || echo "nameserver $wandns" > "${TIDEGATE_RESOLV:-/etc/resolv.conf}"
 
 echo
 echo "Netzwerk wird eingerichtet ..."
@@ -140,5 +145,6 @@ if [ -n "$admin" ]; then
 	w=$(ip -4 -o addr show dev "$wan" scope global | awk '{print $4; exit}')
 	[ -z "$w" ] || echo "  Von $admin:  https://${w%/*}:8443"
 fi
+[ "$wanaddr" != web ] || echo "Die Zugangsdaten trägst du dort im Menü Internet ein."
 echo "Der Browser warnt beim ersten Mal, weil das Zertifikat selbst erstellt ist."
 echo

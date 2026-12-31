@@ -19,6 +19,7 @@ import (
 type Config struct {
 	Zones        []Zone        `json:"zones"`
 	VLANs        []VLAN        `json:"vlans"`
+	Links        []Link        `json:"links"`
 	Aliases      []Alias       `json:"aliases"`
 	Rules        []Rule        `json:"rules"`
 	PortForwards []PortForward `json:"portForwards"`
@@ -44,6 +45,7 @@ type VLAN struct {
 	Parent  string `json:"parent"`
 	ID      int    `json:"id"`
 	Address string `json:"address"` // z. B. 192.168.20.1/24
+	link    bool   // gehört zu einem Internetanschluss, der die Adresse setzt
 }
 
 func (v VLAN) Name() string { return fmt.Sprintf("%s.%d", v.Parent, v.ID) }
@@ -328,13 +330,19 @@ func (c *Config) Validate() error {
 }
 
 // writeAtomic ersetzt eine Datei so, dass nie ein halber Stand liegen bleibt.
-func writeAtomic(path string, data []byte) error {
+func writeAtomic(path string, data []byte) error { return writeMode(path, data, 0o600) }
+
+// writeMode setzt die Rechte vor dem Umbenennen, sonst liest ein anderer Dienst die Datei zu früh.
+func writeMode(path string, data []byte, mode os.FileMode) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-*") // Rechte 0600
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
 	if _, err = f.Write(data); err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
 		err = f.Sync()
 	}
 	if e := f.Close(); err == nil {
