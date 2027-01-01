@@ -1,5 +1,23 @@
 # Änderungen
 
+## 1.2.1
+
+Sicherheitsupdate nach einer Durchsicht des Codes von 1.2.0 durch einen Dritten. Bitte einspielen.
+
+- Scheitert das Zurückrollen, sperrt Tidegate alles, statt unbestätigte Regeln aktiv zu lassen, und versucht es alle 30 Sekunden erneut
+- Die Schnittstelle einer PPPoE-Einwahl kann nicht mehr versehentlich in zwei Zonen landen
+- Gibt das Betriebssystem eine Netzwerkkarte nicht ab, startet Tidegate dort nichts und stellt den alten Zustand wieder her
+- Vergibt der Anbieter eine Adresse aus einem eigenen Netz, wird sie auch bei PPPoE abgelehnt und vom Gerät entfernt
+- Anwenden, Backup einspielen, Updates, OpenVPN-Dateien und „Verbindungen trennen“ verlangen das Passwort, wenn die letzte Eingabe über 15 Minuten her ist
+- Sitzungen enden nach 30 Minuten ohne Eingabe. Neu: „Andere abmelden“
+- Neues Zertifikat für die Oberfläche, das zur Adresse passt. Unter System herunterladen und einmal hinterlegen, dann warnt der Browser nicht mehr
+- Neue OpenVPN-Datei für ein Gerät ausstellen, die alte gilt dann sofort nicht mehr
+- Die Seite Regeln zeigt, was automatisch vor den eigenen Regeln erlaubt ist
+- Die ISO richtet automatische Sicherheitsupdates für Debian jetzt wirklich ein. Die Korrektur dazu in 1.1.1 war durch einen doppelten Eintrag wirkungslos
+- Härtung: Skripte in der Oberfläche nur noch per Prüfsumme, nur ein Update gleichzeitig, engere Rechte am internen Socket
+
+Nach dem Update warnt der Browser einmal wegen des neuen Zertifikats. Beta, nur zum Testen.
+
 ## 1.2.0
 
 - Neue Seite „Internet“: Tidegate baut den Anschluss selbst auf, mit Zugangsdaten vom Anbieter (PPPoE), fester Adresse oder DHCP. Dazu VLAN-ID, MTU, eigene DNS-Server, Verbindungsstatus und „Neu verbinden“.

@@ -620,7 +620,9 @@ func (n *notifier) run(s *Server) {
 			continue
 		}
 		c, _ := s.m.State()
-		n.check(conditions(c, s.m.sys.Health(c), s.m.sys.Uplinks(), siteStatus(c), s.metrics.system()), time.Now())
+		conds := conditions(c, s.m.sys.Health(c), s.m.sys.Uplinks(), siteStatus(c), s.metrics.system())
+		conds = append(conds, condition{evService, "rules", "Firewall-Regeln", s.m.Fault() == "", 1, "Tidegate hat alles gesperrt, weil das Zurückrollen gescheitert ist", "Die Firewall-Regeln sind wieder aktiv"})
+		n.check(conds, time.Now())
 		if cfg.wants(evUpdate) && time.Since(last) > 24*time.Hour {
 			last = time.Now()
 			n.lookForUpdate()

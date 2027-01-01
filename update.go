@@ -87,13 +87,18 @@ func newer(a, b string) bool {
 	return false
 }
 
+// updateMark legt update.sh an, solange es arbeitet.
+const updateMark = "/run/tidegate-update.running"
+
 func stageUpdate(dir string, archive, sig []byte) (string, error) {
 	d := filepath.Join(stateDir(dir), "update")
 	if err := os.MkdirAll(d, 0o700); err != nil {
 		return "", err
 	}
-	if _, err := os.Stat(filepath.Join(d, "ready")); err == nil {
-		return "", errors.New("es läuft schon ein Update")
+	for _, p := range []string{filepath.Join(d, "ready"), updateMark} {
+		if _, err := os.Stat(p); err == nil {
+			return "", errors.New("es läuft schon ein Update")
+		}
 	}
 	sp := filepath.Join(d, "update.tar.gz.sig")
 	if err := writeAtomic(sp, sig); err != nil {
@@ -131,7 +136,7 @@ func updateState(dir string) (u UpdateState) {
 	} else if _, err := os.Stat(signersPath(dir)); err != nil {
 		u.Mode = "console"
 	}
-	for _, p := range []string{filepath.Join(d, "ready"), "/run/tidegate-update.running"} {
+	for _, p := range []string{filepath.Join(d, "ready"), updateMark} {
 		if b, err := os.ReadFile(p); err == nil {
 			u.Running = strings.TrimSpace(string(b))
 		}
@@ -156,7 +161,7 @@ func (s *Server) mayUpdate(w http.ResponseWriter) bool {
 
 func (s *Server) updateRoutes(mux *http.ServeMux) {
 	s.releaseRoutes(mux)
-	mux.HandleFunc("POST /api/update", s.auth(func(w http.ResponseWriter, r *http.Request, u string) {
+	mux.HandleFunc("POST /api/update", s.authFresh(func(w http.ResponseWriter, r *http.Request, u string) {
 		var in struct{ Archive, Signature []byte }
 		// Erst alles lesen: Bricht der Server den Upload ab, sieht der Browser keine Meldung.
 		if !readJSON(w, r, updateMax, &in) {
@@ -165,6 +170,8 @@ func (s *Server) updateRoutes(mux *http.ServeMux) {
 		if !s.mayUpdate(w) {
 			return
 		}
+		s.stageMu.Lock()
+		defer s.stageMu.Unlock()
 		v, err := stageUpdate(s.dir, in.Archive, in.Signature)
 		if err != nil {
 			s.audit(u, "Update abgelehnt: "+err.Error())

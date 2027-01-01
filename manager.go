@@ -32,6 +32,8 @@ type Manager struct {
 	timer     *time.Timer
 	gen       int
 	audit     func(user, event string)
+	fault     string // nicht leer: Rückrollen gescheitert, alles ist gesperrt
+	retry     time.Duration
 }
 
 func (m *Manager) dir() string { return filepath.Dir(m.path) }
@@ -51,10 +53,8 @@ func (m *Manager) activate(c *Config, strict bool) error {
 	if err := m.sys.Load(s); err != nil {
 		return err
 	}
-	if err := m.sys.SyncVLANs(append(c.linkVLANs(), c.VLANs...)); err != nil {
-		return err
-	}
 	for _, f := range []func() error{
+		func() error { return m.sys.SyncVLANs(append(c.linkVLANs(), c.VLANs...)) },
 		func() error { return m.sys.SyncLinks(c) },
 		func() error { return m.sys.SyncVPN(c) },
 		func() error { return m.sys.SyncServices(c) },
@@ -123,6 +123,7 @@ func (m *Manager) apply(c *Config, keys map[string][]byte, user, event string) e
 		if b, err := os.ReadFile(filepath.Join(m.dir(), notifyFile)); err == nil && keys[notifyFile] == nil {
 			keys[notifyFile] = b
 		}
+		keepClients(m.dir(), keys)
 		if err := stageKeys(m.dir(), keys); err != nil {
 			return errors.Join(err, undoKeys(m.dir()))
 		}
@@ -131,13 +132,9 @@ func (m *Manager) apply(c *Config, keys map[string][]byte, user, event string) e
 		if e := undoKeys(m.dir()); e != nil {
 			err = errors.Join(err, e)
 		}
-		if e := m.activate(m.confirmed, false); e != nil {
-			log.Printf("Wiederherstellung fehlgeschlagen: %v", e)
-			err = errors.Join(err, e)
-		}
-		return err
+		return errors.Join(err, m.restore())
 	}
-	m.pending = c
+	m.pending, m.fault = c, ""
 	m.applied = time.Now()
 	wait := m.timeout
 	if a, _ := json.Marshal(c.Links); !sameLinks(a, m.confirmed.Links) {
@@ -198,13 +195,63 @@ func (m *Manager) Rollback(user string) error {
 	return m.revert(user, "Änderung zurückgerollt")
 }
 
+// restore lädt den bestätigten Stand. Gelingt das nicht, wird gesperrt statt gehofft: Sonst
+// blieben unbestätigte Regeln aktiv. Danach versucht es Tidegate von selbst weiter.
+func (m *Manager) restore() error {
+	err := m.activate(m.confirmed, false)
+	if err == nil {
+		if m.fault != "" {
+			m.fault = ""
+			m.audit("system", "Der bestätigte Stand ist wieder aktiv, die Sperre ist aufgehoben")
+		}
+		return nil
+	}
+	first := m.fault == ""
+	m.fault = "Zurückrollen gescheitert, alles ist gesperrt: " + err.Error()
+	if e := m.sys.Load(lockdown); e != nil {
+		err = errors.Join(err, e)
+		m.fault = "Zurückrollen und Sperren gescheitert: " + err.Error()
+	}
+	if first {
+		m.audit("system", m.fault)
+	}
+	wait := m.retry
+	if wait == 0 {
+		wait = 30 * time.Second
+	}
+	time.AfterFunc(wait, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.fault != "" && m.pending == nil {
+			m.restore()
+		}
+	})
+	return err
+}
+
+// Fault nennt den Grund, falls gerade alles gesperrt ist.
+func (m *Manager) Fault() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.fault
+}
+
+// RefreshVPN lädt die VPN-Dienste mit der aktiven Konfiguration neu.
+func (m *Manager) RefreshVPN() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pending != nil {
+		return m.sys.SyncVPN(m.pending)
+	}
+	return m.sys.SyncVPN(m.confirmed)
+}
+
 func (m *Manager) revert(user, event string) error {
 	m.pending = nil
 	if err := undoKeys(m.dir()); err != nil {
 		m.audit("system", "Alte Schlüssel nicht wiederhergestellt: "+err.Error())
 	}
-	if err := m.activate(m.confirmed, false); err != nil {
-		m.audit(user, "ZURÜCKROLLEN FEHLGESCHLAGEN: "+err.Error())
+	if err := m.restore(); err != nil {
 		return err
 	}
 	m.audit(user, event)

@@ -45,7 +45,8 @@ func TestLinksEffective(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, x := range []string{`oifname { "wan0", "ppp0" } meta nfproto ipv4 masquerade`, `iifname "ppp0" ct state new ct mark set 0x100`} {
+	dev := pppName("wan0")
+	for _, x := range []string{`oifname { "wan0", "` + dev + `" } meta nfproto ipv4 masquerade`, `iifname "` + dev + `" ct state new ct mark set 0x100`} {
 		if !strings.Contains(s, x) {
 			t.Errorf("fehlt: %s", x)
 		}

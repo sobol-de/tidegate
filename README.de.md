@@ -33,7 +33,7 @@ Frische Debian-VM mit zwei Netzwerkkarten, amd64. Die Adressen beider Karten vor
     ip -br link                          # Namen der Karten
     sudo ./deploy/install.sh ens18 ens19 # WAN LAN
 
-Nach der Installation sind Weboberfläche (Port 8443) und SSH nur aus dem LAN erreichbar. Halte die VM-Konsole offen. Das Zertifikat ist selbst signiert, der Browser warnt deshalb.
+Nach der Installation sind Weboberfläche (Port 8443) und SSH nur aus dem LAN erreichbar. Halte die VM-Konsole offen. Der Browser warnt beim ersten Mal. Unter System → Zertifikat lädst du die eigene Zertifizierungsstelle der Firewall herunter und hinterlegst sie, danach ist die Warnung weg. Vergleiche vorher den Fingerabdruck mit `sudo tidegate cert` an der Konsole.
 
 ## Eigene Installations-ISO
 

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -95,7 +96,28 @@ func handover() error {
 	}
 	if err == nil {
 		old, _ := readOrder(netState)
-		if err = swap(old, o); err == nil && len(o.Interfaces) > 0 {
+		// Erst notieren, was angefasst wird. Bricht hier etwas ab, weiß der nächste Auftrag davon.
+		both := netOrder{Interfaces: slices.Clone(old.Interfaces), DNS: old.DNS || o.DNS}
+		for _, i := range o.Interfaces {
+			if !slices.Contains(both.Interfaces, i) {
+				both.Interfaces = append(both.Interfaces, i)
+			}
+		}
+		if b, e := json.Marshal(both); e == nil && len(both.Interfaces) > 0 {
+			err = writeAtomic(netState, b)
+		}
+		if err == nil {
+			if err = swap(old, o); err != nil {
+				if e := swap(both, old); e != nil {
+					err = errors.Join(err, fmt.Errorf("auch der alte Zustand ließ sich nicht herstellen: %w", e))
+				}
+				o.Interfaces, o.DNS = old.Interfaces, old.DNS
+				if b, e := json.Marshal(old); e == nil && len(old.Interfaces) > 0 {
+					writeAtomic(netState, b)
+				}
+			}
+		}
+		if err == nil && len(o.Interfaces) > 0 {
 			var b []byte
 			if b, err = json.Marshal(o); err == nil {
 				err = writeAtomic(netState, b)
@@ -202,7 +224,12 @@ func swap(old, now netOrder) error {
 		}
 		for _, i := range back {
 			if _, err := run("", "ifquery", i); err == nil {
-				run("", "ifup", "--force", i)
+				// Ohne zu warten: Ohne Kabel sucht ifup minutenlang nach einer Adresse.
+				up := exec.Command("ifup", "--force", i)
+				up.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+				if err := up.Start(); err != nil {
+					return err
+				}
 			}
 		}
 	}

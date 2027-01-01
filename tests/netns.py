@@ -40,6 +40,8 @@ def api(path, body=None, where="lan", extra=None, ck=None, wait=15):
                        input="" if body is None else json.dumps(body), capture_output=True, text=True)
     if r.returncode: return (0, None, None)
     s, c, t = json.loads(r.stdout)
+    if s == 403 and "reauth" in t: # der Test dauert auf langsamen Rechnern länger als 15 Minuten
+        if api("api/reauth", {"password": "nur-fuer-den-test"}, where)[0] == 200: return api(path, body, where, extra, ck, wait)
     return s, c, (json.loads(t) if t[:1] in "{[" and t else t)
 
 procs = []
@@ -343,6 +345,9 @@ try:
     ok("OpenVPN läuft ohne Root-Rechte", "nobody" in sh("ps -eo user,args | grep [o]penvpn.conf", False).stdout)
     ok("Status zeigt das OpenVPN-Gerät", s)
     o.kill(); o.wait(); time.sleep(.3)
+    new = api("api/ovpncert", {"id": "laptop1"})[2]; time.sleep(1)
+    o = client(z, "alt"); ok("ersetztes OpenVPN-Zertifikat gilt nicht mehr", "Completed" not in open(d + "/alt.log").read()); o.kill(); o.wait()
+    o = client(new, "neu"); ok("das neue gilt", get("wan", "10.0.0.2", 8080) == "10.8.0.5"); o.kill(); o.wait(); time.sleep(.3)
     o = client(api("api/ovpncert", {"id": "fremd"})[2], "fremd")
     ok("Zertifikat ohne eingetragenes Gerät wird abgewiesen", "Completed" not in open(d + "/fremd.log").read())
     o.kill(); o.wait()

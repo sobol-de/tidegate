@@ -217,7 +217,7 @@ func TestSecurityMisc(t *testing.T) {
 	if err := setPassword(d, "richtiges-passwort"); err != nil {
 		t.Fatal(err)
 	}
-	s.sessions = map[string]time.Time{"tok": time.Now().Add(time.Hour)}
+	s.sessions = map[string]*session{"tok": {time.Now(), time.Now(), time.Now()}}
 	h := s.handler()
 	for body, want := range map[string]int{`{"password":"angreifer-passwort"}`: 403, `{"password":"angreifer-passwort","login":"richtiges-passwort"}`: 200} {
 		r := httptest.NewRequest("POST", "/api/backup", strings.NewReader(body))

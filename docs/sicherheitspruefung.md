@@ -1,4 +1,18 @@
-# Interne Sicherheitsprüfung, Dezember 2026
+# Sicherheitsprüfungen
+
+## Durchsicht durch einen Dritten, Januar 2027
+
+Ein Dritter hat den Code von 1.2.0 gelesen und dabei zwölf Punkte gemeldet. Die Korrekturen stecken in 1.2.1, siehe CHANGELOG.
+
+**Gelesen, nicht angegriffen.** Es wurde nichts ausgeführt, kein Build, kein Test und kein Angriff auf eine laufende Firewall. Ein Penetrationstest steht weiter aus, Tidegate bleibt eine Beta.
+
+Bewusst so geblieben:
+
+- **Verwaltung, DNS und VPN-Ports** sind vor den eigenen Regeln erlaubt, damit eine falsche Regel niemanden aussperrt. Die Seite Regeln zeigt das jetzt an. Wer die Verwaltung enger fassen will, schaltet sie an der Zone aus und legt eigene Regeln an.
+- **PPPoE prüft den Anbieter nicht.** Das sieht kaum ein Anbieter vor. Wer die Leitung zwischen Modem und Firewall kontrolliert, kann sich als Anbieter ausgeben, wie bei jedem Router.
+- **Die eigene Zertifizierungsstelle** liegt auf der Firewall. Sie darf nur private Adressen und lokale Namen beglaubigen.
+
+## Interne Prüfung, Dezember 2026
 
 Geprüft wurde Version 1.1.0, die Korrekturen stecken in 1.1.1.
 
@@ -22,7 +36,7 @@ Geprüft wurde Version 1.1.0, die Korrekturen stecken in 1.1.1.
 | 3 | Mittel | Mit bekanntem Passwort ließ sich der zweite Faktor in einigen Tagen erraten | Höchstens 10 falsche Codes je Viertelstunde |
 | 4 | Mittel | Pakete mit gefälschtem Absender passten auf Regeln, die nur die Quelladresse und nicht die Zone einschränken. Betrifft vor allem UDP | Gefälschte Absender werden vor allen eigenen Regeln verworfen |
 | 5 | Mittel | OpenVPN verarbeitete Pakete aus dem Internet mit Root-Rechten | Läuft nach dem Start als `nobody` |
-| 6 | Mittel | Die ISO richtete keine automatischen Sicherheitsupdates für Debian ein | `unattended-upgrades` ist in neuen ISOs dabei |
+| 6 | Mittel | Die ISO richtete keine automatischen Sicherheitsupdates für Debian ein | Die Korrektur war wirkungslos, wirksam erst ab 1.2.1 |
 | 7 | Niedrig | Im Container war die Weiterleitung kurz vor dem Laden der Regeln offen | Alles ist gesperrt, bis die Regeln stehen |
 | 8 | Niedrig | Ein Gerät im LAN konnte der Firewall per IPv6 eine falsche Route unterschieben | Router-Ankündigungen gelten nur noch von außen |
 | 9 | Niedrig | Das Protokoll wuchs unbegrenzt | Wechselt bei 2 MB, die vorige Datei bleibt |
@@ -36,7 +50,7 @@ Zu 1 bis 5 sowie 9 und 10 gibt es dauerhafte Tests. 6, 7 und 8 sind im Code geä
 - **Bestehende Verbindungen** laufen weiter, wenn eine neue Regel sie verbietet. Unter Live hilft „Verbindungen trennen“.
 - **DNS-Rebinding** filtert Tidegate nicht, weil das interne Namen vorgelagerter Router stören würde.
 - **Der Kern läuft als root**, mit eingeschränkten Rechten. Eine Lücke dort wäre schwerwiegend.
-- **Wer eine Sitzung kapert**, kann Regeln ändern. Sitzungen enden nach 8 Stunden.
+- **Wer eine Sitzung kapert**, kann Regeln ändern, solange die letzte Passworteingabe keine 15 Minuten her ist. Sitzungen enden nach 30 Minuten ohne Eingabe, spätestens nach 8 Stunden.
 - **Keine Angriffserkennung** und keine Grenze für Verbindungen je Gerät.
 
 ## Nicht geprüft

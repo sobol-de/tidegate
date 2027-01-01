@@ -51,6 +51,8 @@ install -m 0644 deploy/*.service deploy/*.path /etc/systemd/system/
 printf '8021q\nwireguard\ntun\nxfrm_interface\nnfnetlink_log\npppoe\n' > /etc/modules-load.d/tidegate.conf
 units="tidegate-boot.service tidegate.service tidegate-web.service tidegate-update.path tidegate-net.path"
 if [ $mode = image ]; then
+	dpkg-query -W -f='${Status}' unattended-upgrades | grep -q 'install ok installed' || apt-get install -y unattended-upgrades
+	printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
 	systemctl enable strongswan.service $units tidegate-setup.service serial-getty@ttyS0.service
 	exit 0
 fi

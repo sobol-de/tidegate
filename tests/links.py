@@ -7,6 +7,7 @@ Der Anbieter ist nachgestellt: dnsmasq für DHCP, pppoe-server für die Einwahl.
 Aufruf als root im Projektordner: python3 tests/links.py"""
 import json, os, shutil, subprocess, sys, tempfile, time
 
+PPP = "ppp" + str(100 + __import__("functools").reduce(lambda h, b: ((h ^ b) * 16777619) & 0xffffffff, b"wan0", 2166136261) % 900) # wie pppName
 PFX, BIN, bad = "hwl", os.path.abspath("tidegate"), 0
 CAPS = "-all," + ",".join("+" + c[4:].lower() for l in open("deploy/tidegate.service") if l.startswith("CapabilityBoundingSet=") for c in l.strip().split("=")[1].split())
 def sh(c, check=True): return subprocess.run(c, shell=True, check=check, capture_output=True, text=True)
@@ -31,6 +32,7 @@ def api(path, body=None, wait=60):
     r = subprocess.run(["ip", "netns", "exec", PFX + "lan", "python3", "-c", API, path, cookie, "{}", str(wait), host], input="" if body is None else json.dumps(body), capture_output=True, text=True)
     if r.returncode: return 0, None, None
     s, c, t = json.loads(r.stdout)
+    if s == 403 and "reauth" in t and api("api/reauth", {"password": "nur-fuer-den-test"})[0] == 200: return api(path, body, wait)
     return s, c, (json.loads(t) if t[:1] in "{[" and t else t)
 def login():
     global cookie
@@ -63,7 +65,7 @@ try:
     # pppd und udhcpc rufen das Programm ohne die Sonderrechte von root auf. In einem
     # privaten Ordner wie /home/runner könnten sie es nicht starten.
     BIN = shutil.copy(BIN, d + "/tidegate"); os.chmod(BIN, 0o755)
-    dn = lambda: bg("isp", "dnsmasq", "-k", "--conf-file=/dev/null", "--pid-file=", "--no-resolv", "--no-hosts", "--address=/example.test/198.51.100.7", f"--dhcp-leasefile={d}/isp.leases", "--dhcp-range=203.0.113.50,203.0.113.60,2m", "--dhcp-authoritative", f"--dhcp-option=6,203.0.113.1", out=open(d + "/isp.log", "a"))
+    dn = lambda: bg("isp", "dnsmasq", "-k", "--conf-file=/dev/null", "--pid-file=", "--no-resolv", "--no-hosts", "--address=/example.test/198.51.100.7", f"--dhcp-leasefile={d}/isp.leases", "--dhcp-range=203.0.113.50,203.0.113.59,2m", "--dhcp-authoritative", f"--dhcp-option=6,203.0.113.1", out=open(d + "/isp.log", "a"))
     dhcpd = dn()
     sh(f"{BIN} -dir {d} init wan0 lan0")
     subprocess.run([BIN, "-dir", d, "passwd"], input="nur-fuer-den-test\n", text=True, check=True, stderr=subprocess.DEVNULL)
@@ -140,12 +142,12 @@ s=socket.socket(2,2);s.settimeout(3);s.sendto(q,('{srv}',53));r=s.recv(999);prin
         ok("Adresse und Gegenstelle", link()["address"] == "100.64.0.50/32" and link()["gateway"] == "100.64.0.1", link())
         ok("LAN erreicht das Internet über die Einwahl", get("lan", "192.0.2.1", 80) == "100.64.0.50", look("ip a; ip r"))
         ok("DNS-Server aus der Einwahl", until(lambda: dns("10.0.0.1", "example.test") == "198.51.100.7", 6), link())
-        ns("lan", "ip route flush cache"); big = ns("fw", "ip link show ppp0").stdout
+        ns("lan", "ip route flush cache"); big = ns("fw", f"ip link show {PPP}").stdout
         ok("MTU 1492", "mtu 1492" in big)
         ok("von außen ist alles zu", ns("isp", "timeout 2 bash -c '</dev/tcp/100.64.0.50/8443'", False).returncode != 0)
         s = json.dumps(api("api/state")[2]); ok("Passwort steht in keiner Antwort", "ge\\\\\\\"heim" not in s and "heim\\\\" not in s and "ge\\\"heim" not in s)
         ok("Passwort steht nicht in der Prozessliste", "heim" not in sh("ps axww -o args | grep [p]ppd", False).stdout and oct(os.stat("/run/tidegate/links/wan0.conf").st_mode)[-3:] == "600")
-        q = mk(dict(pp, password="", mtu=1480), lan); ok("leeres Passwortfeld behält das alte", put(q) is True and until(lambda: link()["up"]) and "mtu 1480" in ns("fw", "ip link show ppp0").stdout, link())
+        q = mk(dict(pp, password="", mtu=1480), lan); ok("leeres Passwortfeld behält das alte", put(q) is True and until(lambda: link()["up"]) and "mtu 1480" in ns("fw", f"ip link show {PPP}").stdout, link())
         sh("pkill -9 -x pppd"); srv.kill(); sh(f"ip netns pids {PFX}isp | xargs -r ps -o pid=,comm= -p | awk '/pppoe-server|pppoe$/{{print $1}}' | xargs -r kill -9", False)
         ok("Abbruch wird erkannt", until(lambda: not link()["up"], 15), link())
         ok("Meldung nennt Modem und VLAN", until(lambda: "VLAN" in link()["error"], 60), str(link()) + open(d + "/log").read()[-800:])
@@ -156,7 +158,13 @@ s=socket.socket(2,2);s.settimeout(3);s.sendto(q,('{srv}',53));r=s.recv(999);prin
         ok("SD-WAN über PPPoE", put(q) is True and until(lambda: link()["up"]) and until(lambda: (lambda u: u["interface"] == "wan0" and u["up"] and u["active"])(api("api/state")[2]["uplinks"][0]), 40), api("api/state")[2]["uplinks"])
         ok("Verkehr läuft über SD-WAN und Einwahl", until(lambda: (get("lan", "192.0.2.1", 80) or "").startswith("100.64.0.5"), 10))
         api("api/reconnect", {"interface": "wan0"}); ok("SD-WAN überlebt das Neuverbinden", until(lambda: link()["up"] and get("lan", "192.0.2.1", 80), 60), look("ip rule; ip r; ip r s t 100"))
-        ok("PPPoE wieder aus", put(mk(lan)) is True and until(lambda: ns("fw", "ip link show ppp0", False).returncode != 0 and ns("fw", "ip link show wan0.7", False).returncode != 0, 5))
+        # Gegenstelle vergibt Adressen aus unserem LAN (TG-04)
+        srv.kill(); sh("pkill -9 -x pppd"); sh(f"ip netns pids {PFX}isp | xargs -r ps -o pid=,comm= -p | awk '/pppoe-server|pppoe$/{{print $1}}' | xargs -r kill -9", False)
+        ok("Abbruch vor dem Konflikt", until(lambda: not link()["up"], 15))
+        srv = bg("isp", "pppoe-server", "-F", "-k", "-I", I + ".7", "-L", "10.0.0.77", "-R", "10.0.0.50", "-O", d + "/server.opt")
+        ok("Adresse aus dem eigenen LAN wird abgelehnt", until(lambda: "überschneidet" in link()["error"], 90), link())
+        ok("und bleibt nicht im Kernel", "10.0.0.50" not in look("ip a; ip r") and "10.0.0.77" not in look("ip r") and get("fw", "10.0.0.2", 8080) == "10.0.0.1", look("ip a; ip r"))
+        ok("PPPoE wieder aus", put(mk(lan)) is True and until(lambda: ns("fw", f"ip link show {PPP}", False).returncode != 0 and ns("fw", "ip link show wan0.7", False).returncode != 0, 5))
     ok("WAN wieder beim System, nichts bleibt liegen", put(mk(lan)) is True and "default" not in ns("fw", "ip route").stdout and "inet " not in ns("fw", "ip addr show wan0").stdout and "mtu 1500" in ns("fw", "ip link show wan0").stdout)
     if bad: print(open(d + "/log").read()[-3000:])
 finally:

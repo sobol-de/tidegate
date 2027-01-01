@@ -114,6 +114,15 @@ func (c *Config) families(src, dst string) ([]string, error) {
 // nft lädt das Skript als eine Transaktion: ganz oder gar nicht.
 func (c *Config) Render() (string, error) {
 	c = c.effective()
+	owner := map[string]string{} // letzte Sicherung: Jede wirkliche Schnittstelle gehört zu genau einer Zone.
+	for _, z := range c.Zones {
+		for _, i := range z.Interfaces {
+			if o, ok := owner[i]; ok {
+				return "", fmt.Errorf("die Schnittstelle %s gehört zu %s und %s", i, o, z.Name)
+			}
+			owner[i] = z.Name
+		}
+	}
 	var in, fwd, dnat, pfwd, snat, mgmt, cnt strings.Builder
 	for _, r := range c.Rules {
 		fmt.Fprintf(&cnt, "\tcounter r_%s {}\n", r.ID)

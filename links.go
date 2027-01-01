@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log"
 	"net/netip"
 	"os"
@@ -49,14 +50,21 @@ func (k Link) base() string {
 	return k.Interface
 }
 
+// pppName hängt nur an der Karte. Zählte man durch, bekäme ein Anschluss beim Löschen eines
+// anderen dessen Namen und für einen Moment auch dessen Regeln.
+func pppName(iface string) string {
+	h := fnv.New32a()
+	h.Write([]byte(iface))
+	return fmt.Sprintf("ppp%d", 100+h.Sum32()%900)
+}
+
 // linkDevs nennt zu jeder Karte die Schnittstelle, über die der Verkehr wirklich läuft.
 func (c *Config) linkDevs() map[string]string {
-	out, n := map[string]string{}, 0
+	out := map[string]string{}
 	for _, k := range c.Links {
 		out[k.Interface] = k.base()
 		if k.Mode == "pppoe" {
-			out[k.Interface] = "ppp" + strconv.Itoa(n)
-			n++
+			out[k.Interface] = pppName(k.Interface)
 		}
 	}
 	return out
@@ -208,6 +216,18 @@ func (c *Config) validateLinks() error {
 		default:
 			return fail("unbekannte Zugangsart %q", k.Mode)
 		}
+	}
+	// Die Schnittstelle, über die der Verkehr wirklich läuft, darf nirgends sonst vorkommen.
+	for _, u := range c.SDWAN.Uplinks {
+		devs[u.Interface] = true
+	}
+	real := c.linkDevs()
+	for _, k := range c.Links {
+		d := real[k.Interface]
+		if d != k.Interface && devs[d] {
+			return fmt.Errorf("Anschluss %q: Die Schnittstelle %s entsteht dabei von selbst und darf in keiner anderen Zone und keinem anderen Anschluss stehen", k.Interface, d)
+		}
+		devs[d] = true
 	}
 	return nil
 }
@@ -365,6 +385,8 @@ type link struct {
 	checked time.Time
 	applied string
 	started bool
+	held    bool // das Betriebssystem hat die Karte noch nicht abgegeben
+	refused bool // zugeteiltes Netz überschneidet sich mit einem eigenen
 }
 
 func (k *link) leaseFile() string { return filepath.Join(linkRun, k.cfg.Interface+".lease") }
@@ -372,7 +394,9 @@ func (k *link) leaseFile() string { return filepath.Join(linkRun, k.cfg.Interfac
 type links struct {
 	mu      sync.Mutex
 	list    []*link
-	taken   *[]string // vom Betriebssystem übernommene Karten, nil: seit dem Start unbekannt
+	taken   string       // zuletzt gelungene Übergabe, leer: seit dem Start unbekannt
+	owed    func() error // Übergabe, die noch nachzuholen ist
+	tried   time.Time
 	resolv  string
 	ticking bool
 	audit   func(user, event string)
@@ -443,25 +467,39 @@ func (l *links) sync(c *Config) error {
 	l.list = keep
 	// Erst jetzt gehören die Karten Tidegate, beziehungsweise wieder dem Betriebssystem.
 	var errs []error
-	if l.taken == nil || !slices.Equal(*l.taken, names) {
-		if err := takeOver(names, c.outerLinks()); err != nil {
+	dns := c.outerLinks()
+	l.owed = nil
+	if key := fmt.Sprint(names, dns); l.taken != key {
+		l.taken = ""
+		l.owed = func() error {
+			err := takeOver(names, dns)
+			if err == nil {
+				l.taken = key
+			}
+			return err
+		}
+		l.tried = time.Now()
+		if err := l.owed(); err != nil {
 			errs = append(errs, err)
 		} else {
-			l.taken = &names
+			l.owed = nil
 		}
 	}
 	for _, k := range want {
 		if has(keep, k) {
 			continue
 		}
-		if err := k.start(); err != nil {
+		if l.owed != nil { // Sonst verwalten zwei Programme dieselbe Karte.
+			k.held = true
+			k.st.Error = "Das Betriebssystem hat die Karte noch nicht abgegeben"
+		} else if err := k.start(); err != nil {
 			errs = append(errs, fmt.Errorf("Anschluss %s: %w", k.cfg.Interface, err))
 		}
 		l.list = append(l.list, k)
 	}
 	slices.SortFunc(l.list, func(a, b *link) int { return strings.Compare(a.metric, b.metric) })
 	l.tick()
-	if !l.ticking && len(l.list) > 0 {
+	if !l.ticking && (len(l.list) > 0 || l.owed != nil) {
 		l.ticking = true
 		go func() {
 			for range time.Tick(time.Second) {
@@ -523,7 +561,7 @@ func (k *link) stop() {
 	k.proc.sync("", "")
 	os.Remove(k.leaseFile())
 	os.Remove(filepath.Join(linkRun, k.cfg.Interface+".conf"))
-	if k.cfg.Mode != "pppoe" { // ppp0 verschwindet mit pppd
+	if k.cfg.Mode != "pppoe" { // pppNNN verschwindet mit pppd
 		run("", "ip", "-4", "route", "del", "default", "dev", k.st.Device, "proto", linkProto)
 		run("", "ip", "-4", "addr", "flush", "dev", k.st.Device)
 	}
@@ -533,6 +571,17 @@ func (k *link) stop() {
 // tick gleicht jede Sekunde ab, was sein soll und was ist. Befehle laufen nur bei Abweichungen
 // und alle 15 Sekunden zur Sicherheit.
 func (l *links) tick() {
+	if l.owed != nil && time.Since(l.tried) > 30*time.Second {
+		if err := l.owed(); err != nil {
+			log.Printf("Übergabe der Netzwerkkarten: %v", err)
+		} else {
+			l.owed = nil
+			for _, k := range l.list {
+				k.held = false
+			}
+		}
+		l.tried = time.Now()
+	}
 	if len(l.list) == 0 {
 		l.resolv = ""
 		return
@@ -579,6 +628,9 @@ func (k *link) check(addrs map[string][]netip.Prefix) {
 	down := func(msg string) {
 		k.st.Up, k.st.Address, k.st.Gateway, k.st.DNS, k.st.Since, k.st.Error = false, "", "", []string{}, 0, msg
 	}
+	if k.held {
+		return
+	}
 	if !k.started { // zum Beispiel eine Karte, die beim Start noch fehlte
 		if time.Since(k.checked) < 5*time.Second {
 			return
@@ -603,13 +655,13 @@ func (k *link) check(addrs map[string][]netip.Prefix) {
 		if err != nil || got.Event != "bound" {
 			// Beim Start räumt udhcpc auf. Eine alte Adresse darf bleiben, bis die neue da ist.
 			if k.applied != "" {
-				run("", "ip", "-4", "addr", "flush", "dev", k.st.Device)
-				k.applied = ""
+				k.withdraw()
 			}
 			down(k.trouble(got.Event))
 			return
 		}
 		if addr, gw, dns, err = got.parse(); err != nil {
+			k.withdraw()
 			down(err.Error())
 			return
 		}
@@ -617,9 +669,27 @@ func (k *link) check(addrs map[string][]netip.Prefix) {
 	if len(k.cfg.DNS) > 0 {
 		dns = k.cfg.DNS
 	}
-	if o, q := overlap(k.st.Device, addr, addrs); o != "" && k.cfg.Mode == "dhcp" {
-		down(fmt.Sprintf("Der Router davor vergibt Adressen aus %s. Das überschneidet sich mit %s an %s. Ändere eines der beiden Netze", addr.Masked(), q, o))
-		return
+	if k.cfg.Mode != "static" {
+		o, q := overlap(k.st.Device, addr, addrs)
+		if o == "" && gw.IsValid() {
+			o, q = overlap(k.st.Device, netip.PrefixFrom(gw, 32), addrs)
+		}
+		if o != "" {
+			k.withdraw()
+			k.refused = true
+			down(fmt.Sprintf("Die Gegenstelle vergibt %s mit Gateway %s. Das überschneidet sich mit %s an %s und wird nicht benutzt. Ändere eines der beiden Netze", addr, gw, q, o))
+			return
+		}
+		if k.refused { // Der Konflikt ist weg, also noch einmal von vorn
+			k.refused = false
+			k.stop()
+			if err := k.start(); err != nil {
+				down(err.Error())
+				return
+			}
+			down("")
+			return
+		}
 	}
 	have := slices.ContainsFunc(addrs[k.st.Device], func(p netip.Prefix) bool { return p.Addr() == addr.Addr() })
 	if k.cfg.Mode == "pppoe" && !have { // pppd setzt und entfernt die Adresse selbst
@@ -652,6 +722,15 @@ func (k *link) check(addrs map[string][]netip.Prefix) {
 	if g != "" || !k.outer {
 		k.st.Error = ""
 	}
+}
+
+// withdraw nimmt Adresse und Routen wirklich vom Gerät, nicht nur aus der Anzeige.
+func (k *link) withdraw() {
+	if _, err := os.Stat("/sys/class/net/" + k.st.Device); err == nil {
+		run("", "ip", "-4", "route", "flush", "dev", k.st.Device, "proto", linkProto)
+		run("", "ip", "-4", "addr", "flush", "dev", k.st.Device)
+	}
+	k.applied = ""
 }
 
 func carrier(dev string) bool {

@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -43,6 +45,7 @@ type peerListener struct {
 }
 
 func (l peerListener) Accept() (net.Conn, error) {
+	var last time.Time
 	for {
 		c, err := l.Listener.Accept()
 		if err != nil {
@@ -60,7 +63,10 @@ func (l peerListener) Accept() (net.Conn, error) {
 		if ok {
 			return c, nil
 		}
-		log.Print("Kern: Verbindung eines fremden Benutzers abgelehnt")
+		if time.Since(last) > time.Minute { // sonst füllt jemand damit das Protokoll
+			last = time.Now()
+			log.Print("Kern: Verbindung eines fremden Benutzers abgelehnt")
+		}
 		c.Close()
 	}
 }
@@ -76,15 +82,21 @@ func (s *Server) listenCore(sock string) error {
 	if err != nil {
 		return err
 	}
-	// Den Zugang regelt der Benutzer der Gegenseite, nicht das Dateirecht.
-	if err := os.Chmod(sock, 0o666); err != nil {
-		return err
-	}
-	uids := map[uint32]bool{0: true}
+	uids, gid := map[uint32]bool{0: true}, 0
 	if u, err := user.Lookup(webUser); err == nil {
 		if n, err := strconv.ParseUint(u.Uid, 10, 32); err == nil {
 			uids[uint32(n)] = true
 		}
+		gid, _ = strconv.Atoi(u.Gid)
+	}
+	// Den Zugang regelt der Benutzer der Gegenseite. Wo der Dienst zur Gruppe gehört (systemd),
+	// kommen andere gar nicht erst an den Socket.
+	mode := os.FileMode(0o660)
+	if gid == 0 || os.Chown(sock, -1, gid) != nil {
+		mode = 0o666
+	}
+	if err := os.Chmod(sock, mode); err != nil {
+		return err
 	}
 	h := s.handler()
 	srv := &http.Server{
@@ -110,7 +122,7 @@ func bodyLimit(path string) int64 {
 	return 1 << 20
 }
 
-func webHandler(sock string) http.Handler {
+func webHandler(sock string, ca *certs) http.Handler {
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.SetURL(&url.URL{Scheme: "http", Host: "kern"})
@@ -148,6 +160,22 @@ func webHandler(sock string) http.Handler {
 		w.Header().Set("Cache-Control", "private, max-age=604800")
 		w.Write(fontFile)
 	})
+	mux.HandleFunc("GET /tidegate-ca.crt", func(w http.ResponseWriter, r *http.Request) {
+		if ca == nil || ca.own != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+		w.Header().Set("Content-Disposition", `attachment; filename="tidegate-ca.crt"`)
+		w.Write(pemBlock("CERTIFICATE", ca.ca.Raw))
+	})
+	mux.HandleFunc("GET /api/cert", func(w http.ResponseWriter, r *http.Request) { // öffentlich wie das Zertifikat selbst
+		if ca == nil {
+			http.NotFound(w, r)
+			return
+		}
+		reply(w, 200, map[string]any{"own": ca.own != nil, "fingerprint": ca.fingerprint()})
+	})
 	api := func(w http.ResponseWriter, r *http.Request) {
 		// Ohne Sitzung kommt nur die Anmeldung bis zum Kern.
 		if _, err := r.Cookie(sessionCookie); err != nil && r.URL.Path != "/api/login" && r.URL.Path != "/api/ping" {
@@ -166,16 +194,14 @@ func serveWeb(addr, sock, dir string) error {
 	if os.Getuid() == 0 && dir == defaultWeb {
 		return fmt.Errorf("die Weboberfläche läuft nicht als root, sondern als %s", webUser)
 	}
-	cert, key := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
-	if _, err := os.Stat(key); errors.Is(err, fs.ErrNotExist) {
-		if err := selfSigned(cert, key); err != nil {
-			return err
-		}
+	ca, err := newCerts(dir)
+	if err != nil {
+		return err
 	}
 	srv := &http.Server{
-		Addr: addr, Handler: webHandler(sock),
+		Addr: addr, Handler: webHandler(sock, ca),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 90 * time.Second, WriteTimeout: 90 * time.Second, MaxHeaderBytes: 16 << 10,
-		TLSConfig:    &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSConfig:    &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: ca.get},
 		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){}, // kein HTTP/2
 		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
 			return context.WithValue(ctx, connKey{}, time.Now())
@@ -183,15 +209,23 @@ func serveWeb(addr, sock, dir string) error {
 	}
 	srv.SetKeepAlivesEnabled(false) // jede Anfrage prüft damit die aktuellen Regeln
 	log.Printf("Weboberfläche: https://%s", addr)
-	return srv.ListenAndServeTLS(cert, key)
+	return srv.ListenAndServeTLS("", "")
 }
+
+// scriptHash erlaubt genau das eine Skript der Oberfläche. Eingeschleustes läuft nicht.
+var scriptHash = func() string {
+	_, s, _ := bytes.Cut(uiHTML, []byte("<script>"))
+	s, _, _ = bytes.Cut(s, []byte("</script>"))
+	h := sha256.Sum256(s)
+	return "sha256-" + base64.StdEncoding.EncodeToString(h[:])
+}()
 
 // secure setzt Schutz-Header und weist Anfragen fremder Seiten ab.
 func secure(next http.Handler) http.Handler {
 	csrf := http.NewCrossOriginProtection().Handler(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src '"+scriptHash+"'; connect-src 'self'; font-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")

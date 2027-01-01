@@ -169,15 +169,46 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, map[string]bool{"ok": true})
 }
 
+const (
+	sessionMax  = 8 * time.Hour
+	sessionIdle = 30 * time.Minute
+	freshFor    = 15 * time.Minute
+)
+
+// session merkt sich auch, wann zuletzt das Passwort eingegeben wurde.
+type session struct{ login, seen, fresh time.Time }
+
+func (x *session) valid(now time.Time) bool {
+	return now.Sub(x.login) < sessionMax && now.Sub(x.seen) < sessionIdle
+}
+
+// authFresh verlangt für folgenreiche Aktionen, dass das Passwort vor Kurzem eingegeben wurde.
+// Eine gestohlene Sitzung oder ein offener Browser reicht dafür also nicht.
+func (s *Server) authFresh(h func(w http.ResponseWriter, r *http.Request, user string)) http.HandlerFunc {
+	return s.auth(func(w http.ResponseWriter, r *http.Request, u string) {
+		ck, _ := r.Cookie(sessionCookie)
+		s.mu.Lock()
+		x := s.sessions[ck.Value]
+		ok := x != nil && time.Since(x.fresh) < freshFor
+		s.mu.Unlock()
+		if !ok {
+			reply(w, 403, map[string]any{"error": "Bitte bestätige das mit deinem Passwort", "reauth": true})
+			return
+		}
+		h(w, r, u)
+	})
+}
+
 func (s *Server) newSession(w http.ResponseWriter) {
 	tok := rand.Text()
 	s.mu.Lock()
-	for t, exp := range s.sessions {
-		if time.Now().After(exp) {
+	now := time.Now()
+	for t, x := range s.sessions {
+		if !x.valid(now) {
 			delete(s.sessions, t)
 		}
 	}
-	s.sessions[tok] = time.Now().Add(8 * time.Hour)
+	s.sessions[tok] = &session{login: now, seen: now, fresh: now}
 	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: tok, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 }
@@ -185,12 +216,34 @@ func (s *Server) newSession(w http.ResponseWriter) {
 // dropSessions meldet nach Änderungen am Zugang alle ab und den aktuellen Browser neu an.
 func (s *Server) dropSessions(w http.ResponseWriter) {
 	s.mu.Lock()
-	s.sessions = map[string]time.Time{}
+	s.sessions = map[string]*session{}
 	s.mu.Unlock()
 	s.newSession(w)
 }
 
 func (s *Server) authRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/reauth", s.auth(func(w http.ResponseWriter, r *http.Request, u string) {
+		var in struct{ Password, Code string }
+		if !readJSON(w, r, 4096, &in) {
+			return
+		}
+		if _, st, err := s.verify(u, in.Password, in.Code); err != nil {
+			fail(w, st, err)
+			return
+		}
+		ck, _ := r.Cookie(sessionCookie)
+		s.mu.Lock()
+		if x := s.sessions[ck.Value]; x != nil {
+			x.fresh = time.Now()
+		}
+		s.mu.Unlock()
+		reply(w, 200, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("POST /api/logoutall", s.auth(func(w http.ResponseWriter, r *http.Request, u string) {
+		s.dropSessions(w)
+		s.audit(u, "Alle anderen Browser abgemeldet")
+		reply(w, 200, map[string]bool{"ok": true})
+	}))
 	mux.HandleFunc("POST /api/password", s.auth(func(w http.ResponseWriter, r *http.Request, u string) {
 		var in struct{ Password, Code, New string }
 		if !readJSON(w, r, 4096, &in) {

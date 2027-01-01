@@ -3,18 +3,12 @@ package main
 import (
 	"bufio"
 	"crypto/ecdh"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	_ "embed"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"io"
 	"log"
-	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -35,8 +29,9 @@ type Server struct {
 	dir      string
 	m        *Manager
 	mu       sync.Mutex
-	sessions map[string]time.Time
-	newTOTP  []byte // wartet auf den ersten Code
+	sessions map[string]*session
+	stageMu  sync.Mutex // immer nur ein Update
+	newTOTP  []byte     // wartet auf den ersten Code
 	guard    guard
 	codeMu   sync.Mutex // jeder Code gilt nur einmal
 	auditMu  sync.Mutex
@@ -108,8 +103,10 @@ func (s *Server) auth(h func(w http.ResponseWriter, r *http.Request, user string
 		ok := false
 		if err == nil {
 			s.mu.Lock()
-			exp, found := s.sessions[ck.Value]
-			ok = found && time.Now().Before(exp)
+			now := time.Now()
+			if x := s.sessions[ck.Value]; x != nil && x.valid(now) {
+				x.seen, ok = now, true
+			}
 			s.mu.Unlock()
 		}
 		if !ok {
@@ -187,7 +184,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/live", s.auth(func(w http.ResponseWriter, r *http.Request, _ string) {
 		reply(w, 200, s.live.list())
 	}))
-	mux.HandleFunc("POST /api/flush", s.auth(func(w http.ResponseWriter, r *http.Request, u string) {
+	mux.HandleFunc("POST /api/flush", s.authFresh(func(w http.ResponseWriter, r *http.Request, u string) {
 		if _, err := run("", "conntrack", "-F"); err != nil {
 			fail(w, 500, err)
 			return
@@ -206,7 +203,7 @@ func (s *Server) handler() http.Handler {
 		c, left := s.m.State()
 		host, _ := os.Hostname()
 		a, _ := readAuth(s.dir)
-		reply(w, 200, map[string]any{"config": c.redacted(), "pendingSeconds": left, "counters": s.m.sys.Counters(), "interfaces": listInterfaces(), "hostname": host, "audit": s.auditTail(100), "leases": readLeases(s.dir), "vpn": s.vpnState(c), "uplinks": s.m.sys.Uplinks(), "links": s.m.sys.Links(),
+		reply(w, 200, map[string]any{"config": c.redacted(), "pendingSeconds": left, "fault": s.m.Fault(), "counters": s.m.sys.Counters(), "interfaces": listInterfaces(), "hostname": host, "audit": s.auditTail(100), "leases": readLeases(s.dir), "vpn": s.vpnState(c), "uplinks": s.m.sys.Uplinks(), "links": s.m.sys.Links(),
 			"block": s.m.sys.Block(), "system": s.metrics.system(), "health": s.m.sys.Health(c), "history": listHistory(s.dir), "totp": len(a.TOTP) > 0, "update": updateState(s.dir), "notify": s.notify.state()})
 	}))
 	mux.HandleFunc("POST /api/wgkeys", s.auth(func(w http.ResponseWriter, r *http.Request, _ string) {
@@ -218,7 +215,7 @@ func (s *Server) handler() http.Handler {
 		}
 		reply(w, 200, map[string]string{"private": b64(k.Bytes()), "public": b64(k.PublicKey().Bytes())})
 	}))
-	mux.HandleFunc("POST /api/ovpncert", s.auth(func(w http.ResponseWriter, r *http.Request, u string) {
+	mux.HandleFunc("POST /api/ovpncert", s.authFresh(func(w http.ResponseWriter, r *http.Request, u string) {
 		var in struct{ ID string }
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in) != nil || !reID.MatchString(in.ID) {
 			fail(w, 400, errors.New("ungültige Anfrage"))
@@ -234,7 +231,12 @@ func (s *Server) handler() http.Handler {
 			fail(w, 500, err)
 			return
 		}
-		s.audit(u, "OpenVPN-Zertifikat ausgestellt: "+in.ID)
+		s.audit(u, "OpenVPN-Zertifikat ausgestellt: "+in.ID+". Ein älteres für dieses Gerät gilt nicht mehr")
+		// Trennt auch eine laufende Verbindung mit dem alten Zertifikat.
+		if err := s.m.RefreshVPN(); err != nil {
+			fail(w, 500, err)
+			return
+		}
 		reply(w, 200, c)
 	}))
 	mux.HandleFunc("POST /api/qr", s.auth(func(w http.ResponseWriter, r *http.Request, _ string) {
@@ -263,7 +265,7 @@ func (s *Server) handler() http.Handler {
 		s.audit(u, "Internet über "+in.Interface+" neu verbunden")
 		reply(w, 200, map[string]bool{"ok": true})
 	}))
-	mux.HandleFunc("POST /api/apply", s.auth(func(w http.ResponseWriter, r *http.Request, u string) {
+	mux.HandleFunc("POST /api/apply", s.authFresh(func(w http.ResponseWriter, r *http.Request, u string) {
 		c, err := decodeConfig(http.MaxBytesReader(w, r.Body, 1<<20))
 		if err == nil {
 			err = s.m.Apply(c, u)
@@ -289,32 +291,4 @@ func (s *Server) result(w http.ResponseWriter, err error) {
 	default:
 		fail(w, 400, err)
 	}
-}
-
-func selfSigned(certPath, keyPath string) error {
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return err
-	}
-	sn, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
-	if err != nil {
-		return err
-	}
-	t := &x509.Certificate{
-		SerialNumber: sn, Subject: pkix.Name{CommonName: "tidegate"}, DNSNames: []string{"tidegate"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(5, 0, 0),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, t, t, &k.PublicKey, k)
-	if err != nil {
-		return err
-	}
-	kb, err := x509.MarshalPKCS8PrivateKey(k)
-	if err != nil {
-		return err
-	}
-	if err := writeAtomic(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})); err != nil {
-		return err
-	}
-	return writeAtomic(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kb}))
 }

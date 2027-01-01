@@ -1,15 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math/big"
 	"net"
 	"net/netip"
@@ -219,9 +222,59 @@ func openPKI(dir string) (*pki, error) {
 	return p, nil
 }
 
+// clientsFile merkt sich je Gerät den Namen im gerade gültigen Zertifikat. Nur der bekommt eine
+// Datei in ccd, und nur damit lässt OpenVPN jemanden herein. Ein neues Zertifikat sperrt also
+// das alte. Geräte aus der Zeit vor 1.2.1 stehen nicht darin, bei ihnen ist es die Kennung.
+const clientsFile = "openvpn/clients.json"
+
+func parseClients(b []byte) (map[string]string, error) {
+	m := map[string]string{}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	for id, cn := range m {
+		i, serial, ok := strings.Cut(cn, ".")
+		if !reID.MatchString(id) || i != id || !ok || !reID.MatchString(serial) {
+			return nil, errors.New("OpenVPN: ungültige Geräteliste")
+		}
+	}
+	return m, nil
+}
+
+func readClients(dir string) (map[string]string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, clientsFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return parseClients(b)
+}
+
+// keepClients ergänzt ein Backup derselben Zertifikatsstelle um neuere Ausstellungen. Sonst
+// würde das Einspielen gesperrte Zertifikate wieder gültig machen.
+func keepClients(dir string, keys map[string][]byte) {
+	ca, err := os.ReadFile(filepath.Join(dir, "openvpn/ca.crt"))
+	if err != nil || !bytes.Equal(ca, keys["openvpn/ca.crt"]) {
+		return
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, clientsFile)); err == nil {
+		keys[clientsFile] = b
+	}
+}
+
 // issue stellt ein Gerätezertifikat aus. Der Schlüssel wird nicht gespeichert.
 func (p *pki) issue(id string) (map[string]string, error) {
-	t := &x509.Certificate{Subject: pkix.Name{CommonName: id}, NotAfter: time.Now().AddDate(5, 0, 0),
+	pkiMu.Lock()
+	defer pkiMu.Unlock()
+	known, err := readClients(filepath.Dir(p.dir))
+	if err != nil {
+		return nil, err
+	}
+	cn := id + "." + strings.ToLower(rand.Text()[:12])
+	known[id] = cn
+	t := &x509.Certificate{Subject: pkix.Name{CommonName: cn}, NotAfter: time.Now().AddDate(5, 0, 0),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
 	c, k, _, err := sign(t, p.ca, p.key)
 	if err != nil {
@@ -229,6 +282,13 @@ func (p *pki) issue(id string) (map[string]string, error) {
 	}
 	tc, err := os.ReadFile(filepath.Join(p.dir, "tls-crypt.key"))
 	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(known)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeAtomic(filepath.Join(p.dir, filepath.Base(clientsFile)), b); err != nil {
 		return nil, err
 	}
 	return map[string]string{"ca": string(pemBlock("CERTIFICATE", p.ca.Raw)), "cert": string(c), "key": string(k), "tlsCrypt": string(tc)}, nil
@@ -244,9 +304,18 @@ func (l *linux) syncOpenVPN(c *Config) error {
 		conf += fmt.Sprintf("# CA %x\n", p.ca.SerialNumber) // neue Schlüssel nach einem Backup: neu starten
 		mask := netmask(netip.MustParsePrefix(c.OpenVPN.Address).Bits())
 		files := map[string]string{}
+		known, err := readClients(l.dir)
+		if err != nil {
+			return err
+		}
 		for _, q := range c.OpenVPN.Clients {
+			cn := q.ID
+			if x, ok := known[q.ID]; ok {
+				cn = x
+			}
+			conf += "# " + cn + "\n"
 			if q.Enabled {
-				files[q.ID] = "ifconfig-push " + q.Address + " " + mask + "\n"
+				files[cn] = "ifconfig-push " + q.Address + " " + mask + "\n"
 			}
 		}
 		// Lesbar für den Dienst ohne Rechte. Hier stehen nur Kennungen und VPN-Adressen.
@@ -285,7 +354,8 @@ func ovpnStatus(dir string) map[string]PeerStatus {
 		}
 		rx, _ := strconv.ParseUint(f[5], 10, 64)
 		tx, _ := strconv.ParseUint(f[6], 10, 64)
-		out[f[1]] = PeerStatus{f[2], time.Now().Unix(), rx, tx}
+		id, _, _ := strings.Cut(f[1], ".")
+		out[id] = PeerStatus{f[2], time.Now().Unix(), rx, tx}
 	}
 	return out
 }

@@ -160,11 +160,16 @@ func (s *Server) releaseRoutes(mux *http.ServeMux) {
 		}
 		reply(w, 200, rel)
 	}))
-	mux.HandleFunc("POST /api/update/install", s.auth(func(w http.ResponseWriter, r *http.Request, u string) {
+	mux.HandleFunc("POST /api/update/install", s.authFresh(func(w http.ResponseWriter, r *http.Request, u string) {
 		var in struct{ Version string }
 		if !readJSON(w, r, 1<<10, &in) || !s.mayUpdate(w) {
 			return
 		}
+		if !s.stageMu.TryLock() {
+			fail(w, 409, errors.New("es läuft schon ein Update"))
+			return
+		}
+		defer s.stageMu.Unlock()
 		if err := installRelease(s.dir, in.Version); err != nil {
 			s.audit(u, "Update abgelehnt: "+err.Error())
 			fail(w, 502, err)

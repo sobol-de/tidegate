@@ -37,7 +37,7 @@ You need a fresh Debian 13 VM (amd64) with two network cards. Configure both add
 
 **Never run this on a hypervisor host.** It would lock you out and could cut off your other VMs.
 
-Afterwards the web interface (`https://<LAN address>:8443`) and SSH are reachable from the LAN only, so keep the VM console open. The certificate is self-signed.
+Afterwards the web interface (`https://<LAN address>:8443`) and SSH are reachable from the LAN only, so keep the VM console open. The browser warns at first. Download the firewall's own certificate authority under System, compare the fingerprint with `sudo tidegate cert` on the console and trust it on your device to get rid of the warning.
 
 You can also [build an installer ISO](README.de.md#eigene-installations-iso) or [run it in Docker](DOCKER.md) (both in German).
 

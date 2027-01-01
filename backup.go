@@ -19,7 +19,7 @@ import (
 )
 
 // Schlüssel, die zu einem Backup gehören. Das Passwort der Oberfläche gehört nicht dazu.
-var keyFiles = []string{"wg.key", "openvpn/ca.key", "openvpn/ca.crt", "openvpn/tls-crypt.key", "openvpn/server.key", "openvpn/server.crt", notifyFile}
+var keyFiles = []string{"wg.key", "openvpn/ca.key", "openvpn/ca.crt", "openvpn/tls-crypt.key", "openvpn/server.key", "openvpn/server.crt", clientsFile, notifyFile}
 
 type backupFile struct {
 	Tidegate int    `json:"tidegate,omitempty"`
@@ -110,6 +110,11 @@ func openBackup(f backupFile, pw string) (*Config, map[string][]byte, error) {
 	files := map[string][]byte{}
 	if err := json.Unmarshal(plain, &files); err != nil {
 		return nil, nil, err
+	}
+	if b, ok := files[clientsFile]; ok {
+		if _, err := parseClients(b); err != nil {
+			return nil, nil, err
+		}
 	}
 	if b, ok := files[notifyFile]; ok {
 		if _, err := parseNotify(b); err != nil {
@@ -210,7 +215,7 @@ func (s *Server) backupRoutes(mux *http.ServeMux) {
 		s.audit(u, "Backup heruntergeladen")
 		reply(w, 200, f)
 	}))
-	mux.HandleFunc("POST /api/restore", s.auth(func(w http.ResponseWriter, r *http.Request, u string) {
+	mux.HandleFunc("POST /api/restore", s.authFresh(func(w http.ResponseWriter, r *http.Request, u string) {
 		var in struct {
 			Password string
 			File     backupFile

@@ -28,10 +28,17 @@ type fake struct {
 	loaded string
 	vlans  []VLAN
 	failV  bool
+	fail   map[string]bool // welche Regeln sich nicht laden lassen
 }
 
-func (f *fake) Check(string) error           { return nil }
-func (f *fake) Load(s string) error          { f.loaded = s; return nil }
+func (f *fake) Check(string) error { return nil }
+func (f *fake) Load(s string) error {
+	if f.fail[s] {
+		return errors.New("nft kaputt")
+	}
+	f.loaded = s
+	return nil
+}
 func (f *fake) EnableForwarding() error      { return nil }
 func (f *fake) Counters() map[string]Counter { return nil }
 func (f *fake) SyncVLANs(v []VLAN) error {
@@ -849,7 +856,7 @@ func TestWebProxy(t *testing.T) {
 	var got http.Header
 	hits := 0
 	go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++; got = r.Header.Clone(); w.Write([]byte("{}")) }))
-	h := webHandler(sock)
+	h := webHandler(sock, nil)
 	do := func(method, path, cookie string) int {
 		r := httptest.NewRequest(method, path, strings.NewReader("{}"))
 		r.Header.Set(hdrClient, "6.6.6.6")
@@ -874,7 +881,7 @@ func TestWebProxy(t *testing.T) {
 	if do("DELETE", "/api/state", "x") == 200 || do("GET", "/etc/passwd", "x") == 200 || hits != 1 {
 		t.Fatal("unerwarteter Pfad kam durch")
 	}
-	h = webHandler(filepath.Join(d, "weg"))
+	h = webHandler(filepath.Join(d, "weg"), nil)
 	if do("GET", "/api/state", "x") != 503 {
 		t.Fatal("Ausfall des Kerns nicht gemeldet")
 	}
