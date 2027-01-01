@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -32,6 +33,7 @@ type Manager struct {
 	timer     *time.Timer
 	gen       int
 	audit     func(user, event string)
+	warn      string // nicht leer: Regeln aktiv, aber nicht alles drumherum
 	fault     string // nicht leer: Rückrollen gescheitert, alles ist gesperrt
 	retry     time.Duration
 }
@@ -53,6 +55,7 @@ func (m *Manager) activate(c *Config, strict bool) error {
 	if err := m.sys.Load(s); err != nil {
 		return err
 	}
+	var soft []string
 	for _, f := range []func() error{
 		func() error { return m.sys.SyncVLANs(append(c.linkVLANs(), c.VLANs...)) },
 		func() error { return m.sys.SyncLinks(c) },
@@ -64,9 +67,27 @@ func (m *Manager) activate(c *Config, strict bool) error {
 				return err
 			}
 			m.audit("system", "Fehler: "+err.Error())
+			soft = append(soft, err.Error())
 		}
 	}
+	m.warn = ""
+	if len(soft) > 0 {
+		m.warn = "Die Regeln sind aktiv, aber nicht alles andere: " + strings.Join(soft, ". ")
+	}
 	return nil
+}
+
+// seal sperrt alles. Lassen sich nicht einmal dafür Regeln laden, hört der Kernel auf
+// weiterzuleiten, ganz ohne nftables.
+func (m *Manager) seal() error {
+	err := m.sys.Load(lockdown)
+	if err == nil {
+		return nil
+	}
+	if e := m.sys.DisableForwarding(); e != nil {
+		return errors.Join(err, e)
+	}
+	return fmt.Errorf("auch die Sperre ließ sich nicht laden, deshalb ist die Weiterleitung ausgeschaltet: %w", err)
 }
 
 // Start lädt die gespeicherte Konfiguration. Schlägt das fehl, wird alles gesperrt.
@@ -87,7 +108,7 @@ func (m *Manager) Start() error {
 		err = m.sys.EnableForwarding() // erst wenn die Regeln stehen
 	}
 	if err != nil {
-		if e := m.sys.Load(lockdown); e != nil {
+		if e := m.seal(); e != nil {
 			return errors.Join(err, e)
 		}
 		return fmt.Errorf("alles gesperrt: %w", err)
@@ -200,6 +221,9 @@ func (m *Manager) Rollback(user string) error {
 func (m *Manager) restore() error {
 	err := m.activate(m.confirmed, false)
 	if err == nil {
+		err = m.sys.EnableForwarding()
+	}
+	if err == nil {
 		if m.fault != "" {
 			m.fault = ""
 			m.audit("system", "Der bestätigte Stand ist wieder aktiv, die Sperre ist aufgehoben")
@@ -208,9 +232,9 @@ func (m *Manager) restore() error {
 	}
 	first := m.fault == ""
 	m.fault = "Zurückrollen gescheitert, alles ist gesperrt: " + err.Error()
-	if e := m.sys.Load(lockdown); e != nil {
+	if e := m.seal(); e != nil {
 		err = errors.Join(err, e)
-		m.fault = "Zurückrollen und Sperren gescheitert: " + err.Error()
+		m.fault = "Zurückrollen gescheitert: " + err.Error()
 	}
 	if first {
 		m.audit("system", m.fault)
@@ -236,14 +260,37 @@ func (m *Manager) Fault() string {
 	return m.fault
 }
 
-// RefreshVPN lädt die VPN-Dienste mit der aktiven Konfiguration neu.
-func (m *Manager) RefreshVPN() error {
+// Warn nennt, was nach dem Laden der Regeln nicht geklappt hat.
+func (m *Manager) Warn() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.warn
+}
+
+// IssueClient ersetzt das Zertifikat eines OpenVPN-Geräts. Solange eine Änderung offen ist,
+// geht das nicht: Ein Zurückrollen dürfte ein gesperrtes Zertifikat nie wieder gültig machen.
+// Ab dem Speichern gilt das alte nicht mehr, auch wenn danach etwas schiefgeht.
+func (m *Manager) IssueClient(id string) (map[string]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.pending != nil {
-		return m.sys.SyncVPN(m.pending)
+		return nil, errPending
 	}
-	return m.sys.SyncVPN(m.confirmed)
+	p, err := openPKI(m.dir())
+	if err != nil {
+		return nil, err
+	}
+	c, err := p.issue(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.sys.SyncVPN(m.confirmed); err != nil {
+		if e := dropStaleClients(m.dir()); e != nil {
+			err = errors.Join(err, e)
+		}
+		return nil, fmt.Errorf("neue Verbindungen mit der alten Datei sind gesperrt, aber OpenVPN ließ sich nicht neu laden. Eine laufende Verbindung kann noch bestehen: %w", err)
+	}
+	return c, nil
 }
 
 func (m *Manager) revert(user, event string) error {

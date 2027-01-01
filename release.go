@@ -162,7 +162,7 @@ func (s *Server) releaseRoutes(mux *http.ServeMux) {
 	}))
 	mux.HandleFunc("POST /api/update/install", s.authFresh(func(w http.ResponseWriter, r *http.Request, u string) {
 		var in struct{ Version string }
-		if !readJSON(w, r, 1<<10, &in) || !s.mayUpdate(w) {
+		if !readJSON(w, r, 1<<10, &in) {
 			return
 		}
 		if !s.stageMu.TryLock() {
@@ -170,6 +170,9 @@ func (s *Server) releaseRoutes(mux *http.ServeMux) {
 			return
 		}
 		defer s.stageMu.Unlock()
+		if !s.mayUpdate(w) {
+			return
+		}
 		if err := installRelease(s.dir, in.Version); err != nil {
 			s.audit(u, "Update abgelehnt: "+err.Error())
 			fail(w, 502, err)

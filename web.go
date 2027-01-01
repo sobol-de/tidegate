@@ -184,6 +184,10 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/live", s.auth(func(w http.ResponseWriter, r *http.Request, _ string) {
 		reply(w, 200, s.live.list())
 	}))
+	mux.HandleFunc("POST /api/certrenew", s.authFresh(func(w http.ResponseWriter, r *http.Request, u string) {
+		s.audit(u, "Neues Zertifikat für die Weboberfläche angefordert")
+		reply(w, 200, map[string]bool{"ok": true})
+	}))
 	mux.HandleFunc("POST /api/flush", s.authFresh(func(w http.ResponseWriter, r *http.Request, u string) {
 		if _, err := run("", "conntrack", "-F"); err != nil {
 			fail(w, 500, err)
@@ -203,7 +207,7 @@ func (s *Server) handler() http.Handler {
 		c, left := s.m.State()
 		host, _ := os.Hostname()
 		a, _ := readAuth(s.dir)
-		reply(w, 200, map[string]any{"config": c.redacted(), "pendingSeconds": left, "fault": s.m.Fault(), "counters": s.m.sys.Counters(), "interfaces": listInterfaces(), "hostname": host, "audit": s.auditTail(100), "leases": readLeases(s.dir), "vpn": s.vpnState(c), "uplinks": s.m.sys.Uplinks(), "links": s.m.sys.Links(),
+		reply(w, 200, map[string]any{"config": c.redacted(), "pendingSeconds": left, "fault": s.m.Fault(), "warn": s.m.Warn(), "counters": s.m.sys.Counters(), "interfaces": listInterfaces(), "hostname": host, "audit": s.auditTail(100), "leases": readLeases(s.dir), "vpn": s.vpnState(c), "uplinks": s.m.sys.Uplinks(), "links": s.m.sys.Links(),
 			"block": s.m.sys.Block(), "system": s.metrics.system(), "health": s.m.sys.Health(c), "history": listHistory(s.dir), "totp": len(a.TOTP) > 0, "update": updateState(s.dir), "notify": s.notify.state()})
 	}))
 	mux.HandleFunc("POST /api/wgkeys", s.auth(func(w http.ResponseWriter, r *http.Request, _ string) {
@@ -221,22 +225,17 @@ func (s *Server) handler() http.Handler {
 			fail(w, 400, errors.New("ungültige Anfrage"))
 			return
 		}
-		p, err := openPKI(s.dir)
-		if err != nil {
-			fail(w, 500, err)
+		c, err := s.m.IssueClient(in.ID)
+		if errors.Is(err, errPending) {
+			fail(w, 409, err)
 			return
 		}
-		c, err := p.issue(in.ID)
 		if err != nil {
+			s.audit(u, "OpenVPN-Zertifikat für "+in.ID+" nicht ausgestellt: "+err.Error())
 			fail(w, 500, err)
 			return
 		}
 		s.audit(u, "OpenVPN-Zertifikat ausgestellt: "+in.ID+". Ein älteres für dieses Gerät gilt nicht mehr")
-		// Trennt auch eine laufende Verbindung mit dem alten Zertifikat.
-		if err := s.m.RefreshVPN(); err != nil {
-			fail(w, 500, err)
-			return
-		}
 		reply(w, 200, c)
 	}))
 	mux.HandleFunc("POST /api/qr", s.auth(func(w http.ResponseWriter, r *http.Request, _ string) {
@@ -266,6 +265,9 @@ func (s *Server) handler() http.Handler {
 		reply(w, 200, map[string]bool{"ok": true})
 	}))
 	mux.HandleFunc("POST /api/apply", s.authFresh(func(w http.ResponseWriter, r *http.Request, u string) {
+		if s.updating(w) {
+			return
+		}
 		c, err := decodeConfig(http.MaxBytesReader(w, r.Body, 1<<20))
 		if err == nil {
 			err = s.m.Apply(c, u)

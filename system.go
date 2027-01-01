@@ -25,6 +25,7 @@ type System interface {
 	SyncVPN(c *Config) error
 	SyncServices(c *Config) error
 	EnableForwarding() error
+	DisableForwarding() error
 	Counters() map[string]Counter
 	Uplinks() []UplinkStatus
 	Block() BlockStatus
@@ -73,6 +74,23 @@ func (l *linux) Load(s string) error  { _, err := run(s, "nft", "-f", "-"); retu
 
 func (l *linux) EnableForwarding() error {
 	return sysctl("ipv4/ip_forward", "1")
+}
+
+// DisableForwarding ist der Notnagel ohne nftables. Ob es gewirkt hat, sagt der Kernel selbst.
+func (l *linux) DisableForwarding() error {
+	var errs []error
+	for _, n := range []string{"ipv4/ip_forward", "ipv6/conf/all/forwarding"} {
+		p := "/proc/sys/net/" + n
+		if _, err := os.Stat(p); err != nil { // IPv6 kann im Kernel fehlen
+			continue
+		}
+		if err := sysctl(n, "0"); err != nil {
+			errs = append(errs, err)
+		} else if b, err := os.ReadFile(p); err != nil || strings.TrimSpace(string(b)) != "0" {
+			errs = append(errs, fmt.Errorf("%s ist noch eingeschaltet", n))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 const vlanMark = "tidegate" // ifalias: nur selbst angelegte VLANs werden entfernt

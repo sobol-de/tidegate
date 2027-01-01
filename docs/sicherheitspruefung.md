@@ -2,7 +2,7 @@
 
 ## Durchsicht durch einen Dritten, Januar 2027
 
-Ein Dritter hat den Code von 1.2.0 gelesen und dabei zwölf Punkte gemeldet. Die Korrekturen stecken in 1.2.1, siehe CHANGELOG.
+Ein Dritter hat den Code von 1.2.0 gelesen und zwölf Punkte gemeldet, danach die Korrekturen in 1.2.1 noch einmal. Dabei fiel auf, dass eine davon selbst einen Fehler hatte. Der aktuelle Stand steckt in 1.2.2, siehe CHANGELOG.
 
 **Gelesen, nicht angegriffen.** Es wurde nichts ausgeführt, kein Build, kein Test und kein Angriff auf eine laufende Firewall. Ein Penetrationstest steht weiter aus, Tidegate bleibt eine Beta.
 
@@ -10,7 +10,8 @@ Bewusst so geblieben:
 
 - **Verwaltung, DNS und VPN-Ports** sind vor den eigenen Regeln erlaubt, damit eine falsche Regel niemanden aussperrt. Die Seite Regeln zeigt das jetzt an. Wer die Verwaltung enger fassen will, schaltet sie an der Zone aus und legt eigene Regeln an.
 - **PPPoE prüft den Anbieter nicht.** Das sieht kaum ein Anbieter vor. Wer die Leitung zwischen Modem und Firewall kontrolliert, kann sich als Anbieter ausgeben, wie bei jedem Router.
-- **Die eigene Zertifizierungsstelle** liegt auf der Firewall. Sie darf nur private Adressen und lokale Namen beglaubigen.
+- **Die eigene Zertifizierungsstelle** liegt beim Webdienst der Firewall. Sie darf nur die Namen und privaten Adressen dieser Firewall beglaubigen. Ob Browser diese Grenze beachten, hängt vom Browser ab. Wer das nicht will, legt eigene Dateien `tls.crt` und `tls.key` nach `/var/lib/tidegate-web`.
+- **Im Notfall bleibt die Firewall selbst erreichbar wie zuvor**, wenn weder Regeln noch Sperre laden. Ausgeschaltet wird dann nur die Weiterleitung zwischen den Netzen.
 
 ## Interne Prüfung, Dezember 2026
 

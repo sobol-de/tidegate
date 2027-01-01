@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -103,30 +102,22 @@ func handover() error {
 				both.Interfaces = append(both.Interfaces, i)
 			}
 		}
-		if b, e := json.Marshal(both); e == nil && len(both.Interfaces) > 0 {
-			err = writeAtomic(netState, b)
-		}
-		if err == nil {
-			if err = swap(old, o); err != nil {
+		if err = note(both); err == nil {
+			err = swap(old, o)
+			// Rückabgewickelt wird nur eine Übernahme. Scheitert eine Rückgabe, bleibt die Notiz
+			// stehen, und der Kern versucht es erneut. Sonst holte sich Tidegate die Karte zurück.
+			if err != nil && len(both.Interfaces) > len(old.Interfaces) {
+				// Nur wenn die Rückgabe gelingt, darf die Notiz schrumpfen. Sonst wüsste später
+				// niemand mehr, welche Karten noch zurückzugeben sind.
 				if e := swap(both, old); e != nil {
 					err = errors.Join(err, fmt.Errorf("auch der alte Zustand ließ sich nicht herstellen: %w", e))
-				}
-				o.Interfaces, o.DNS = old.Interfaces, old.DNS
-				if b, e := json.Marshal(old); e == nil && len(old.Interfaces) > 0 {
-					writeAtomic(netState, b)
+				} else if e := note(old); e != nil {
+					err = errors.Join(err, e)
 				}
 			}
 		}
-		if err == nil && len(o.Interfaces) > 0 {
-			var b []byte
-			if b, err = json.Marshal(o); err == nil {
-				err = writeAtomic(netState, b)
-			}
-		} else if err == nil {
-			err = os.Remove(netState)
-			if errors.Is(err, fs.ErrNotExist) {
-				err = nil
-			}
+		if err == nil {
+			err = note(o)
 		}
 	}
 	r := netOrder{ID: o.ID}
@@ -136,6 +127,38 @@ func handover() error {
 	b, _ := json.Marshal(r)
 	return errors.Join(err, writeAtomic(filepath.Join(linkRun, "done"), b))
 }
+
+// note hält fest, welche Karten gerade Tidegate gehören.
+func note(o netOrder) error {
+	if len(o.Interfaces) == 0 {
+		if err := os.Remove(netState); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	b, err := json.Marshal(o)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(netState, b)
+}
+
+func exists(iface string) bool {
+	_, err := os.Stat("/sys/class/net/" + iface)
+	return err == nil
+}
+
+// steps führt Befehle der Reihe nach aus und hält beim ersten Fehler an.
+func steps(l ...[]string) error {
+	for _, c := range l {
+		if _, err := run("", c[0], c[1:]...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ifupUnit(i string) string { return "tidegate-ifup-" + strings.ReplaceAll(i, ".", "_") }
 
 // setFile schreibt oder löscht eine Datei und meldet, ob sich etwas geändert hat.
 func setFile(path, text string) (bool, error) {
@@ -189,21 +212,32 @@ func swap(old, now netOrder) error {
 			return err
 		}
 		if active("NetworkManager.service") {
-			run("", "nmcli", "general", "reload", "conf")
+			if err := steps([]string{"nmcli", "general", "reload", "conf"}); err != nil {
+				return err
+			}
 			for _, i := range now.Interfaces {
-				if _, err := os.Stat("/sys/class/net/" + i); err == nil {
-					if _, err := run("", "nmcli", "device", "set", i, "managed", "no"); err != nil {
-						return err
-					}
+				if !exists(i) {
+					continue
+				}
+				if err := steps([]string{"nmcli", "device", "set", i, "managed", "no"}); err != nil {
+					return err
+				}
+				if s, err := run("", "nmcli", "-g", "GENERAL.STATE", "device", "show", i); err != nil || !strings.HasPrefix(s, "10 ") {
+					return fmt.Errorf("NetworkManager gibt %s nicht ab, Zustand %s: %v", i, strings.TrimSpace(s), err)
 				}
 			}
 			for _, i := range back {
 				// Ist die Karte noch aktiv, hält NetworkManager sie für fremd eingerichtet und tut nichts.
-				run("", "ip", "addr", "flush", "dev", i)
-				run("", "ip", "link", "set", i, "down")
-				run("", "nmcli", "device", "set", i, "managed", "yes")
+				if !exists(i) {
+					continue
+				}
+				if err := steps([]string{"ip", "addr", "flush", "dev", i}, []string{"ip", "link", "set", i, "down"}, []string{"nmcli", "device", "set", i, "managed", "yes"}); err != nil {
+					return err
+				}
 				time.Sleep(time.Second)
-				run("", "ip", "link", "set", i, "up")
+				if err := steps([]string{"ip", "link", "set", i, "up"}); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -213,9 +247,13 @@ func swap(old, now netOrder) error {
 			return err
 		}
 		if changed {
-			run("", "systemctl", "daemon-reload")
+			if err := steps([]string{"systemctl", "daemon-reload"}); err != nil {
+				return err
+			}
 		}
 		for _, i := range now.Interfaces {
+			// Ein ifup von einer früheren Rückgabe darf nicht mehr dazwischenfunken.
+			run("", "systemctl", "stop", ifupUnit(i))
 			if s, _ := run("", "ifquery", "--state", i); strings.TrimSpace(s) != "" {
 				if _, err := run("", "ifdown", "--force", i); err != nil {
 					return err
@@ -224,10 +262,10 @@ func swap(old, now netOrder) error {
 		}
 		for _, i := range back {
 			if _, err := run("", "ifquery", i); err == nil {
-				// Ohne zu warten: Ohne Kabel sucht ifup minutenlang nach einer Adresse.
-				up := exec.Command("ifup", "--force", i)
-				up.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-				if err := up.Start(); err != nil {
+				// Als eigener Dienst und ohne zu warten: Ohne Kabel sucht ifup minutenlang nach
+				// einer Adresse. Der DHCP-Client läuft darin weiter und lässt sich wieder beenden.
+				run("", "systemctl", "stop", ifupUnit(i))
+				if err := steps([]string{"systemd-run", "--quiet", "--no-block", "--collect", "--unit=" + ifupUnit(i), "--property=Type=oneshot", "--property=RemainAfterExit=yes", "ifup", "--force", i}); err != nil {
 					return err
 				}
 			}
@@ -243,11 +281,33 @@ func swap(old, now netOrder) error {
 				return err
 			}
 			for _, i := range append(back, now.Interfaces...) {
-				run("", "networkctl", "reconfigure", i)
+				if !exists(i) {
+					continue
+				}
+				if err := steps([]string{"networkctl", "reconfigure", i}); err != nil {
+					return err
+				}
+			}
+			for _, i := range now.Interfaces {
+				if exists(i) && !unmanaged(i) {
+					return fmt.Errorf("systemd-networkd gibt %s nicht ab", i)
+				}
 			}
 		}
 	}
 	return nil
+}
+
+// unmanaged fragt systemd-networkd, mit etwas Geduld.
+func unmanaged(i string) bool {
+	for range 20 {
+		s, _ := run("", "networkctl", "--no-legend", "list", i)
+		if f := strings.Fields(s); len(f) > 0 && f[len(f)-1] == "unmanaged" {
+			return true
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return false
 }
 
 // swapResolv lässt auch die Firewall selbst die DNS-Server des Anschlusses benutzen.

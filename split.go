@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/user"
@@ -89,13 +90,14 @@ func (s *Server) listenCore(sock string) error {
 		}
 		gid, _ = strconv.Atoi(u.Gid)
 	}
-	// Den Zugang regelt der Benutzer der Gegenseite. Wo der Dienst zur Gruppe gehört (systemd),
-	// kommen andere gar nicht erst an den Socket.
-	mode := os.FileMode(0o660)
-	if gid == 0 || os.Chown(sock, -1, gid) != nil {
-		mode = 0o666
+	// Den Zugang regelt der Benutzer der Gegenseite. Andere kommen gar nicht erst an den Socket.
+	// Ohne die Gruppe startet Tidegate nicht, statt ihn für alle zu öffnen.
+	if gid != 0 {
+		if err := os.Chown(sock, -1, gid); err != nil {
+			return fmt.Errorf("der Socket lässt sich nicht der Gruppe %s geben: %w", webUser, err)
+		}
 	}
-	if err := os.Chmod(sock, mode); err != nil {
+	if err := os.Chmod(sock, 0o660); err != nil {
 		return err
 	}
 	h := s.handler()
@@ -109,6 +111,30 @@ func (s *Server) listenCore(sock string) error {
 	}
 	log.Print("Kern bereit")
 	return srv.Serve(peerListener{l, uids})
+}
+
+// coreReply fängt die Antwort des Kerns auf, statt sie weiterzugeben.
+type coreReply struct {
+	h    http.Header
+	code int
+	b    bytes.Buffer
+}
+
+func (v *coreReply) Header() http.Header { return v.h }
+func (v *coreReply) WriteHeader(c int)   { v.code = c }
+func (v *coreReply) Write(b []byte) (int, error) {
+	if v.code == 0 {
+		v.code = 200
+	}
+	return v.b.Write(b)
+}
+
+func localIP(r *http.Request) netip.Addr {
+	a, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if a == nil {
+		return netip.Addr{}
+	}
+	return connIP(a)
 }
 
 // bodyLimit begrenzt Anfragen schon im Webprozess.
@@ -161,7 +187,7 @@ func webHandler(sock string, ca *certs) http.Handler {
 		w.Write(fontFile)
 	})
 	mux.HandleFunc("GET /tidegate-ca.crt", func(w http.ResponseWriter, r *http.Request) {
-		if ca == nil || ca.own != nil {
+		if ca == nil || ca.own != nil || ca.fingerprint() == "" {
 			http.NotFound(w, r)
 			return
 		}
@@ -174,7 +200,29 @@ func webHandler(sock string, ca *certs) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		reply(w, 200, map[string]any{"own": ca.own != nil, "fingerprint": ca.fingerprint()})
+		reply(w, 200, map[string]any{"own": ca.own != nil, "fingerprint": ca.fingerprint(), "covers": ca.covers(localIP(r)), "private": privateIP(localIP(r))})
+	})
+	// Ob das erlaubt ist, entscheidet der Kern. Erneuern kann nur dieser Prozess.
+	mux.HandleFunc("POST /api/cert/renew", func(w http.ResponseWriter, r *http.Request) {
+		if ca == nil {
+			http.NotFound(w, r)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<10)
+		q := r.Clone(r.Context())
+		q.URL.Path = "/api/certrenew"
+		v := &coreReply{h: http.Header{}}
+		proxy.ServeHTTP(v, q)
+		if v.code != 200 {
+			w.WriteHeader(v.code)
+			w.Write(v.b.Bytes())
+			return
+		}
+		if err := ca.renew(localIP(r)); err != nil {
+			fail(w, 400, err)
+			return
+		}
+		reply(w, 200, map[string]bool{"ok": true})
 	})
 	api := func(w http.ResponseWriter, r *http.Request) {
 		// Ohne Sitzung kommt nur die Anmeldung bis zum Kern.

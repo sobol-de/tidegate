@@ -153,6 +153,7 @@ func undoKeys(dir string) error {
 	if err := json.Unmarshal(b, &k); err != nil {
 		return err
 	}
+	keepClients(dir, k) // Sperren von OpenVPN-Zertifikaten rollen nie zurück
 	if err := writeKeys(dir, k); err != nil {
 		return err
 	}
@@ -221,6 +222,9 @@ func (s *Server) backupRoutes(mux *http.ServeMux) {
 			File     backupFile
 		}
 		if !readJSON(w, r, 8<<20, &in) {
+			return
+		}
+		if s.updating(w) {
 			return
 		}
 		c, keys, err := openBackup(in.File, in.Password)

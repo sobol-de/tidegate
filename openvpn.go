@@ -264,6 +264,25 @@ func keepClients(dir string, keys map[string][]byte) {
 	}
 }
 
+// dropStaleClients nimmt ersetzten Zertifikaten sofort die Zulassung.
+func dropStaleClients(dir string) error {
+	known, err := readClients(dir)
+	if err != nil {
+		return err
+	}
+	ccd := filepath.Join(ovpnRun(dir), "ccd")
+	files, _ := os.ReadDir(ccd)
+	for _, f := range files {
+		id, _, _ := strings.Cut(f.Name(), ".")
+		if cn, ok := known[id]; ok && cn != f.Name() {
+			if err := os.Remove(filepath.Join(ccd, f.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // issue stellt ein Gerätezertifikat aus. Der Schlüssel wird nicht gespeichert.
 func (p *pki) issue(id string) (map[string]string, error) {
 	pkiMu.Lock()

@@ -72,7 +72,7 @@ try:
     if subprocess.run(["id", "tidegate-web"], capture_output=True).returncode: sh("useradd --system --user-group --no-create-home --shell /usr/sbin/nologin tidegate-web")
     os.makedirs(d + "/web"); shutil.chown(d + "/web", "tidegate-web", "tidegate-web")
     log = open(d + "/log", "w")
-    core = bg("fw", "setpriv", "--no-new-privs", "--bounding-set", CAPS, BIN, "-dir", d, "-sock", d + "/run/core.sock", "-confirm", "4s", "serve", out=log)
+    core = bg("fw", "setpriv", "--groups", "0," + str(__import__("grp").getgrnam("tidegate-web").gr_gid), "--no-new-privs", "--bounding-set", CAPS, BIN, "-dir", d, "-sock", d + "/run/core.sock", "-confirm", "4s", "serve", out=log)
     bg("fw", "setpriv", "--reuid=tidegate-web", "--regid=tidegate-web", "--clear-groups", "--bounding-set=-all", "--no-new-privs", BIN, "-dir", "/nirgends", "-sock", d + "/run/core.sock", "-webdir", d + "/web", "web", out=log)
     until(lambda: api("api/ping", wait=2)[0] == 200); ok("Anmeldung", login())
     cfg = api("api/state")[2]["config"]

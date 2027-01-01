@@ -147,6 +147,16 @@ func updateState(dir string) (u UpdateState) {
 	return
 }
 
+// updating lehnt Änderungen ab, während ein Update läuft. Kommt dabei die alte Version zurück,
+// bringt sie ihre Konfiguration mit, und die Änderung wäre verloren.
+func (s *Server) updating(w http.ResponseWriter) bool {
+	if updateState(s.dir).Running == "" {
+		return false
+	}
+	fail(w, 409, errors.New("Gerade läuft ein Update. Versuche es danach noch einmal"))
+	return true
+}
+
 func (s *Server) mayUpdate(w http.ResponseWriter) bool {
 	if updateState(s.dir).Mode != "ready" {
 		fail(w, 409, errors.New("Updates über die Oberfläche sind hier nicht eingerichtet"))
@@ -167,11 +177,11 @@ func (s *Server) updateRoutes(mux *http.ServeMux) {
 		if !readJSON(w, r, updateMax, &in) {
 			return
 		}
+		s.stageMu.Lock()
+		defer s.stageMu.Unlock()
 		if !s.mayUpdate(w) {
 			return
 		}
-		s.stageMu.Lock()
-		defer s.stageMu.Unlock()
 		v, err := stageUpdate(s.dir, in.Archive, in.Signature)
 		if err != nil {
 			s.audit(u, "Update abgelehnt: "+err.Error())

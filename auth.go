@@ -213,7 +213,8 @@ func (s *Server) newSession(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: tok, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 }
 
-// dropSessions meldet nach Änderungen am Zugang alle ab und den aktuellen Browser neu an.
+// dropSessions ist nur nach geprüftem Passwort erlaubt, denn die neue Sitzung gilt als frisch.
+// Es meldet nach Änderungen am Zugang alle ab und den aktuellen Browser neu an.
 func (s *Server) dropSessions(w http.ResponseWriter) {
 	s.mu.Lock()
 	s.sessions = map[string]*session{}
@@ -240,7 +241,16 @@ func (s *Server) authRoutes(mux *http.ServeMux) {
 		reply(w, 200, map[string]bool{"ok": true})
 	}))
 	mux.HandleFunc("POST /api/logoutall", s.auth(func(w http.ResponseWriter, r *http.Request, u string) {
-		s.dropSessions(w)
+		// Die eigene Sitzung bleibt, wie sie ist. Eine neue hätte wieder volle Laufzeit und ein
+		// frisches Passwort, ohne dass jemand eins eingegeben hat.
+		ck, _ := r.Cookie(sessionCookie)
+		s.mu.Lock()
+		for t := range s.sessions {
+			if t != ck.Value {
+				delete(s.sessions, t)
+			}
+		}
+		s.mu.Unlock()
 		s.audit(u, "Alle anderen Browser abgemeldet")
 		reply(w, 200, map[string]bool{"ok": true})
 	}))

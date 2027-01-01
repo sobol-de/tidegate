@@ -25,10 +25,12 @@ import (
 )
 
 type fake struct {
-	loaded string
-	vlans  []VLAN
-	failV  bool
-	fail   map[string]bool // welche Regeln sich nicht laden lassen
+	loaded  string
+	fwd     bool
+	failVPN bool
+	vlans   []VLAN
+	failV   bool
+	fail    map[string]bool // welche Regeln sich nicht laden lassen
 }
 
 func (f *fake) Check(string) error { return nil }
@@ -39,7 +41,8 @@ func (f *fake) Load(s string) error {
 	f.loaded = s
 	return nil
 }
-func (f *fake) EnableForwarding() error      { return nil }
+func (f *fake) EnableForwarding() error      { f.fwd = true; return nil }
+func (f *fake) DisableForwarding() error     { f.fwd = false; return nil }
 func (f *fake) Counters() map[string]Counter { return nil }
 func (f *fake) SyncVLANs(v []VLAN) error {
 	if f.failV && len(v) > 0 {
@@ -49,7 +52,12 @@ func (f *fake) SyncVLANs(v []VLAN) error {
 	return nil
 }
 
-func (f *fake) SyncVPN(*Config) error         { return nil }
+func (f *fake) SyncVPN(*Config) error {
+	if f.failVPN {
+		return errors.New("vpn kaputt")
+	}
+	return nil
+}
 func (f *fake) Health(*Config) []ServiceState { return nil }
 func (f *fake) Block() BlockStatus            { return BlockStatus{} }
 func (f *fake) Uplinks() []UplinkStatus       { return nil }

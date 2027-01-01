@@ -73,7 +73,7 @@ try:
     os.chmod(d, 0o711); os.makedirs(d + "/web"); shutil.chown(d + "/web", WEB, WEB); os.chmod(d + "/web", 0o700)
     def serve():
         # dieselben Rechte wie im systemd-Dienst
-        p = subprocess.Popen(["ip", "netns", "exec", PFX + "fw", "setpriv", "--no-new-privs", "--bounding-set", CAPS, BIN, "-dir", d, "-sock", d + "/run/core.sock", "-confirm", "4s", "serve"], stderr=log)
+        p = subprocess.Popen(["ip", "netns", "exec", PFX + "fw", "setpriv", "--groups", "0," + str(__import__("grp").getgrnam("tidegate-web").gr_gid), "--no-new-privs", "--bounding-set", CAPS, BIN, "-dir", d, "-sock", d + "/run/core.sock", "-confirm", "4s", "serve"], stderr=log)
         procs.append(p)
         # Webprozess als fremder Benutzer ohne Rechte, wie im systemd-Dienst
         w = subprocess.Popen(["ip", "netns", "exec", PFX + "fw", "setpriv", "--reuid", WEB, "--regid", WEB, "--clear-groups", "--bounding-set=-all", "--no-new-privs", BIN, "-dir", "/nirgends", "-sock", d + "/run/core.sock", "-webdir", d + "/web", "web"], stderr=log)

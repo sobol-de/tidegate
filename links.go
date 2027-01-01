@@ -513,6 +513,9 @@ func (l *links) sync(c *Config) error {
 }
 
 func (k *link) start() error {
+	if k.held { // gilt für jeden Weg hierher, auch für „Neu verbinden“
+		return errors.New("das Betriebssystem hat die Karte noch nicht abgegeben")
+	}
 	k.checked = time.Now()
 	err := k.launch()
 	k.started = err == nil
@@ -558,6 +561,9 @@ func (k *link) launch() error {
 
 // stop räumt alles weg, was dieser Anschluss gesetzt hat.
 func (k *link) stop() {
+	if k.held { // Die Karte gehörte nie Tidegate, hier ist nichts aufzuräumen.
+		return
+	}
 	k.proc.sync("", "")
 	os.Remove(k.leaseFile())
 	os.Remove(filepath.Join(linkRun, k.cfg.Interface+".conf"))
@@ -725,12 +731,23 @@ func (k *link) check(addrs map[string][]netip.Prefix) {
 }
 
 // withdraw nimmt Adresse und Routen wirklich vom Gerät, nicht nur aus der Anzeige.
+// Bleibt doch etwas hängen, wird die Karte abgeschaltet.
 func (k *link) withdraw() {
-	if _, err := os.Stat("/sys/class/net/" + k.st.Device); err == nil {
-		run("", "ip", "-4", "route", "flush", "dev", k.st.Device, "proto", linkProto)
-		run("", "ip", "-4", "addr", "flush", "dev", k.st.Device)
-	}
 	k.applied = ""
+	dev := k.st.Device
+	if _, err := os.Stat("/sys/class/net/" + dev); err != nil {
+		return
+	}
+	run("", "ip", "-4", "route", "flush", "dev", dev, "proto", linkProto)
+	_, err := run("", "ip", "-4", "addr", "flush", "dev", dev)
+	if left := slices.ContainsFunc(localAddrs()[dev], func(p netip.Prefix) bool { return p.Addr().Is4() }); err != nil || left {
+		log.Printf("Anschluss %s: Adresse ließ sich nicht entfernen, %s wird abgeschaltet: %v", k.cfg.Interface, dev, err)
+		k.proc.sync("", "")
+		if _, err := run("", "ip", "link", "set", dev, "down"); err != nil {
+			log.Printf("Anschluss %s: %v", k.cfg.Interface, err)
+		}
+		k.started, k.checked = false, time.Now()
+	}
 }
 
 func carrier(dev string) bool {
@@ -812,6 +829,9 @@ func (l *links) reconnect(name string) error {
 	defer l.mu.Unlock()
 	for _, k := range l.list {
 		if k.cfg.Interface == name && k.cfg.Mode != "static" {
+			if k.held {
+				return errors.New("das Betriebssystem hat die Karte noch nicht abgegeben")
+			}
 			k.stop()
 			k.applied = ""
 			k.check(localAddrs())

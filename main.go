@@ -130,14 +130,12 @@ func command(dir, path, addr, sock, web string, timeout time.Duration) error {
 		}
 		return err
 	case "cert": // zum Vergleich, bevor jemand dem Zertifikat vertraut
-		_, a := os.Stat(filepath.Join(web, "ca.pem"))
-		_, b := os.Stat(filepath.Join(web, "tls.crt"))
-		if a != nil && b != nil { // nicht hier anlegen: Die Datei gehört dem Webbenutzer.
-			return errors.New("noch kein Zertifikat, starte zuerst die Weboberfläche")
-		}
 		c, err := newCerts(web)
 		if err != nil {
 			return err
+		}
+		if c.fingerprint() == "" { // angelegt wird hier nichts, die Datei muss dem Webbenutzer gehören
+			return errors.New("noch kein Zertifikat, öffne zuerst die Weboberfläche")
 		}
 		fmt.Println(c.fingerprint())
 		return nil

@@ -1,5 +1,19 @@
 # Änderungen
 
+## 1.2.2
+
+Sicherheitsupdate nach einer zweiten Durchsicht des Codes. Bitte einspielen.
+
+- „Andere abmelden“ verlängerte die eigene Sitzung und umging die erneute Passwortabfrage. Betrifft nur 1.2.1 und setzt eine gültige Sitzung voraus
+- Lässt sich nicht einmal die Sperre laden, schaltet Tidegate die Weiterleitung im Kernel aus. Teilweise gescheitertes Zurückrollen wird angezeigt
+- Ein gesperrtes OpenVPN-Zertifikat kann durch Zurückrollen nicht wieder gültig werden
+- Die eigene Zertifizierungsstelle gilt nur noch für diese eine Firewall statt für alle privaten Netze. **Sie wird dabei ersetzt:** Wer die aus 1.2.1 schon hinterlegt hat, entfernt sie und hinterlegt die neue
+- Übergabe der Netzwerkkarten: Jeder Schritt wird geprüft, „Neu verbinden“ umgeht keine Sperre mehr, systemd-networkd ist getestet
+- Während eines Updates lassen sich keine Regeln ändern
+- Der interne Socket wird nie mehr für alle geöffnet
+
+Beta, nur zum Testen.
+
 ## 1.2.1
 
 Sicherheitsupdate nach einer Durchsicht des Codes von 1.2.0 durch einen Dritten. Bitte einspielen.

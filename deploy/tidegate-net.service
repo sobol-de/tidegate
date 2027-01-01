@@ -7,5 +7,3 @@ Type=oneshot
 ExecStart=/usr/local/sbin/tidegate net-handover
 # Kürzer als der Kern wartet: Danach ändert hier niemand mehr etwas.
 TimeoutStartSec=40
-# Der DHCP-Client, den ifup beim Zurückgeben startet, muss weiterlaufen.
-KillMode=process
